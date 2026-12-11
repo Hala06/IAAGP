@@ -1,5 +1,8 @@
+import json
+import os
 import re
 import sqlite3
+import stat
 import subprocess
 import sys
 from datetime import date, datetime, timezone
@@ -275,3 +278,315 @@ def test_database_refuses_edits_to_decisions(db):
         conn.execute("UPDATE decisions SET rationale = 'changed'")
     with pytest.raises(sqlite3.DatabaseError, match="append-only"):
         conn.execute("DELETE FROM decisions")
+
+
+# --- read-only runs and findings, including databases made before the triggers
+
+# The schema exactly as committed in 1527fb5: only decisions had triggers.
+PRE_CHANGE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+    id               INTEGER PRIMARY KEY,
+    review_date      TEXT NOT NULL,
+    staff_file       TEXT NOT NULL,
+    grants_file      TEXT NOT NULL,
+    grants_reviewed  INTEGER NOT NULL,
+    imported_at_utc  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS findings (
+    id            INTEGER PRIMARY KEY,
+    run_id        INTEGER NOT NULL REFERENCES runs(id),
+    record        INTEGER NOT NULL,   -- CSV record number in the grants file
+    grant_json    TEXT NOT NULL,      -- original grant row, untrimmed
+    owner_json    TEXT,               -- original staff row, or NULL if unknown owner
+    reasons_json  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS decisions (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    finding_id              INTEGER NOT NULL REFERENCES findings(id),
+    decision                TEXT NOT NULL,
+    reviewer_self_reported  TEXT NOT NULL,
+    rationale               TEXT NOT NULL,
+    decided_at_utc          TEXT NOT NULL
+);
+-- The application only ever inserts decisions. These triggers stop accidental
+-- edits through SQL too, but anyone who can write the file can drop them.
+CREATE TRIGGER IF NOT EXISTS decisions_no_update BEFORE UPDATE ON decisions
+    BEGIN SELECT RAISE(ABORT, 'decision history is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS decisions_no_delete BEFORE DELETE ON decisions
+    BEGIN SELECT RAISE(ABORT, 'decision history is append-only'); END;
+"""
+
+ALL_TRIGGERS = {f"{table}_no_{op}" for table in ("runs", "findings", "decisions")
+                for op in ("update", "delete")}
+
+EDITS = [
+    ("UPDATE runs SET review_date = '2020-01-01'", "imported runs are read-only"),
+    ("DELETE FROM runs", "imported runs are read-only"),
+    ("UPDATE findings SET owner_json = '{}' WHERE id = 1", "imported findings are read-only"),
+    ("DELETE FROM findings WHERE id = 2", "imported findings are read-only"),  # E003, no decisions
+    ("UPDATE decisions SET rationale = 'changed'", "decision history is append-only"),
+    ("DELETE FROM decisions", "decision history is append-only"),
+]
+
+LEGACY_TRIGGERS = {"decisions_no_update", "decisions_no_delete"}
+
+
+def make_pre_change_db(path):
+    """A database as the 1527fb5 code left it: one run, four findings, two
+    decisions on E002 (in the same second), and triggers on decisions only.
+    Written with plain SQL so none of the code under test, which now installs
+    triggers, runs here."""
+    results = reviewer.review_files(STAFF, GRANTS, ASOF)
+    conn = sqlite3.connect(path)
+    conn.executescript(PRE_CHANGE_SCHEMA)
+    with conn:
+        conn.execute(
+            "INSERT INTO runs (review_date, staff_file, grants_file, grants_reviewed, imported_at_utc)"
+            " VALUES ('2026-12-10', 'staff.csv', 'grants.csv', ?, '2026-12-10T09:00:00Z')",
+            (len(results),))
+        conn.executemany(
+            "INSERT INTO findings (run_id, record, grant_json, owner_json, reasons_json)"
+            " VALUES (1, ?, ?, ?, ?)",
+            [(r["row"], json.dumps(r["grant"]),
+              None if r["owner"] is None else json.dumps(r["owner"]), json.dumps(r["review"]))
+             for r in results if r["review"]])
+        conn.executemany(
+            "INSERT INTO decisions (finding_id, decision, reviewer_self_reported, rationale, decided_at_utc)"
+            " VALUES (1, ?, 'Reviewer (demo)', ?, '2026-12-10T10:00:00Z')",
+            [("Escalate", WHY_ESCALATE), ("Recommend revocation", WHY_REVOKE)])
+    conn.close()
+
+
+def make_upgraded_db(path):
+    """A database written by the current code: import plus two decisions on E002."""
+    assert cli(path, "import", STAFF, GRANTS, "--as-of", "2026-12-10").returncode == 0
+    for decision, why in (("Escalate", WHY_ESCALATE), ("Recommend revocation", WHY_REVOKE)):
+        assert cli(path, "decide", 1, "--account", "E002", "--decision", decision,
+                   "--reviewer", "Reviewer (demo)", "--rationale", why).returncode == 0
+
+
+def ro(path):
+    """Open with SQLite mode=ro, so the test helpers themselves never write."""
+    return sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+
+
+def snapshot(path):
+    """Every row of every table, plus the AUTOINCREMENT counter."""
+    conn = ro(path)
+    rows = {t: conn.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall()
+            for t in ("runs", "findings", "decisions", "sqlite_sequence")}
+    conn.close()
+    return rows
+
+
+def triggers(path):
+    conn = ro(path)
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
+    conn.close()
+    return names
+
+
+def file_state(path):
+    return Path(path).read_bytes(), os.stat(path).st_mtime_ns
+
+
+@pytest.fixture
+def make_readonly():
+    """Make a file genuinely read-only, then restore it so the temp directory can
+    be removed. On Windows os.chmod sets the read-only attribute, which stops
+    writes through normal APIs even for administrators. On POSIX, root ignores
+    permission bits, so the test is skipped if opening for write still works."""
+    changed = []
+
+    def _make(path):
+        os.chmod(path, stat.S_IREAD)
+        changed.append(path)
+        try:
+            with open(path, "r+b"):
+                pass
+        except PermissionError:
+            return
+        pytest.skip("cannot make a file read-only here (running as root?)")
+
+    yield _make
+    for path in changed:
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+
+
+def assert_list_and_show_read(db):
+    listed = cli(db, "list")
+    assert listed.returncode == 0, listed.stderr
+    lines = listed.stdout.splitlines()
+    assert len(lines) == 5
+    assert lines[1].split()[:4] == ["1", "1", "3", "E002"]
+    assert lines[1].endswith("Recommend revocation")
+    shown = cli(db, "show", 1)
+    assert shown.returncode == 0, shown.stderr
+    assert "Decision history (2, oldest first):" in shown.stdout
+    assert shown.stdout.index("Escalate") < shown.stdout.index("Recommend revocation")
+
+
+# --- list and show never write ------------------------------------------------
+
+@pytest.mark.parametrize("schema", ["1527fb5", "upgraded"])
+@pytest.mark.parametrize("read_only_file", [False, True], ids=["writable-file", "read-only-file"])
+def test_list_and_show_leave_database_byte_for_byte_unchanged(db, make_readonly, schema, read_only_file):
+    (make_pre_change_db if schema == "1527fb5" else make_upgraded_db)(db)
+    expected = LEGACY_TRIGGERS if schema == "1527fb5" else ALL_TRIGGERS
+    assert triggers(db) == expected
+    if read_only_file:
+        make_readonly(db)
+    before = file_state(db)
+
+    assert_list_and_show_read(db)
+
+    assert file_state(db) == before  # same bytes and modification time
+    assert triggers(db) == expected  # no upgrade on read
+    assert sorted(p.name for p in db.parent.iterdir()) == [db.name]  # no journal or new file
+
+
+# --- the next valid write installs all six triggers ---------------------------
+
+def test_next_valid_decide_installs_all_triggers_and_keeps_history(db):
+    make_pre_change_db(db)
+    before = snapshot(db)
+
+    proc = cli(db, "decide", 1, "--account", "E002", "--decision", "Accept exception",
+               "--reviewer", "Reviewer (demo)", "--rationale", "Fictional exception approved for the demo.")
+    assert proc.returncode == 0, proc.stderr
+
+    assert triggers(db) == ALL_TRIGGERS
+    after = snapshot(db)
+    assert after["runs"] == before["runs"]
+    assert after["findings"] == before["findings"]
+    assert after["decisions"][:2] == before["decisions"]  # same IDs and rows
+    assert [d[0] for d in after["decisions"]] == [1, 2, 3]
+    shown = cli(db, "show", 1).stdout
+    positions = [shown.index(d) for d in ("Escalate", "Recommend revocation", "Accept exception")]
+    assert positions == sorted(positions)  # legacy same-second pair, then the new one
+
+
+def test_next_valid_import_installs_all_triggers_and_keeps_rows(db):
+    make_pre_change_db(db)
+    before = snapshot(db)
+
+    proc = cli(db, "import", STAFF, GRANTS, "--as-of", "2026-12-11")
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "Saved run 2 (review date 2026-12-11): 5 grants reviewed, 4 findings."
+
+    assert triggers(db) == ALL_TRIGGERS
+    after = snapshot(db)
+    for table in ("runs", "findings"):
+        assert after[table][:len(before[table])] == before[table]
+    assert [f[0] for f in after["findings"]] == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert after["decisions"] == before["decisions"]
+
+
+@pytest.mark.parametrize("schema", ["new", "1527fb5"])
+@pytest.mark.parametrize("sql,message", EDITS)
+def test_sql_edits_are_refused_after_any_write(db, schema, sql, message):
+    if schema == "new":
+        make_upgraded_db(db)
+    else:
+        make_pre_change_db(db)
+        assert cli(db, "decide", 1, "--account", "E002", "--decision", "Escalate",
+                   "--reviewer", "R", "--rationale", WHY_ESCALATE).returncode == 0
+    before = snapshot(db)
+    conn = sqlite3.connect(db)
+    conn.execute("PRAGMA foreign_keys = ON")
+    with pytest.raises(sqlite3.DatabaseError, match=message):
+        with conn:
+            conn.execute(sql)
+    conn.close()
+    assert snapshot(db) == before
+
+
+# --- rejected or failed writes change nothing ---------------------------------
+
+@pytest.mark.parametrize("args,message", [
+    (["decide", 2, "--account", "E002", "--rationale", WHY_ESCALATE], "Account mismatch"),
+    (["decide", 99, "--account", "E002", "--rationale", WHY_ESCALATE], "No finding with ID 99"),
+    (["decide", 1, "--account", "E002", "--rationale", " "], "Rationale is required"),
+])
+def test_rejected_decision_leaves_legacy_database_unchanged(db, args, message):
+    make_pre_change_db(db)
+    before = file_state(db)[0]
+    proc = cli(db, *args, "--decision", "Escalate", "--reviewer", "Reviewer (demo)")
+    assert proc.returncode == 1
+    assert message in proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert file_state(db)[0] == before
+    assert triggers(db) == LEGACY_TRIGGERS
+
+
+def test_invalid_import_leaves_legacy_database_unchanged(db):
+    make_pre_change_db(db)
+    before = file_state(db)
+    proc = cli(db, "import", BAD_STAFF, BAD_GRANTS, "--as-of", "2026-12-10")
+    assert proc.returncode == 2
+    assert file_state(db) == before
+
+
+@pytest.mark.parametrize("fail_after", ["findings_no_update", "runs_no_delete"])
+def test_failed_upgrade_leaves_no_partial_trigger_set(db, monkeypatch, fail_after):
+    make_pre_change_db(db)
+    before = file_state(db)[0]
+    statements = list(reviewer.SCHEMA_STATEMENTS)
+    at = next(i for i, s in enumerate(statements) if f"EXISTS {fail_after} " in s) + 1
+    statements.insert(at, "CREATE TABLE runs (id INTEGER)")  # fails: table already exists
+    monkeypatch.setattr(reviewer, "SCHEMA_STATEMENTS", statements)
+
+    conn = connect(db)
+    with pytest.raises(sqlite3.OperationalError, match="already exists"):
+        record_decision(conn, 1, "E002", "Escalate", "R", WHY_ESCALATE)
+    conn.close()
+
+    assert triggers(db) == LEGACY_TRIGGERS  # none of the new triggers survived
+    assert file_state(db)[0] == before
+
+
+# --- read-only files and other SQLite errors -----------------------------------
+
+@pytest.mark.parametrize("schema", ["1527fb5", "upgraded"])
+@pytest.mark.parametrize("command", ["import", "decide"])
+def test_write_to_read_only_database_is_a_clear_error(db, make_readonly, schema, command):
+    (make_pre_change_db if schema == "1527fb5" else make_upgraded_db)(db)
+    make_readonly(db)
+    before = file_state(db)
+    if command == "import":
+        proc = cli(db, "import", STAFF, GRANTS, "--as-of", "2026-12-11")
+    else:
+        proc = cli(db, "decide", 1, "--account", "E002", "--decision", "Escalate",
+                   "--reviewer", "Reviewer (demo)", "--rationale", WHY_ESCALATE)
+    assert proc.returncode == 1
+    assert proc.stdout == ""
+    assert proc.stderr.strip() == (
+        f"Error: cannot write to {db}: the database is read-only. Nothing saved.")
+    assert file_state(db) == before
+
+
+def test_readonly_check_is_targeted(db):
+    make_upgraded_db(db)
+    conn = reviewer.connect_readonly(db)
+    with pytest.raises(sqlite3.OperationalError) as readonly:
+        conn.execute("INSERT INTO runs VALUES (9, 'd', 's', 'g', 0, 't')")
+    with pytest.raises(sqlite3.OperationalError) as missing_table:
+        conn.execute("SELECT * FROM no_such_table")
+    conn.close()
+    assert reviewer.is_readonly_error(readonly.value)
+    assert not reviewer.is_readonly_error(missing_table.value)
+
+
+def test_unrelated_sqlite_error_keeps_its_real_cause(db):
+    make_upgraded_db(db)
+    blocker = sqlite3.connect(db, isolation_level=None)
+    blocker.execute("BEGIN EXCLUSIVE")  # another writer holds the lock
+    try:
+        proc = cli(db, "decide", 1, "--account", "E002", "--decision", "Escalate",
+                   "--reviewer", "Reviewer (demo)", "--rationale", WHY_ESCALATE)
+    finally:
+        blocker.execute("ROLLBACK")
+        blocker.close()
+    assert proc.returncode == 1
+    assert "sqlite3.OperationalError: database is locked" in proc.stderr
+    assert "read-only" not in proc.stderr

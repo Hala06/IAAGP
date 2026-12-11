@@ -100,8 +100,22 @@ so a mistyped path can't look like an empty review.
 - **Reviewer names are self-reported.** There is no login, so a name is a label,
   not proof of identity.
 - **History is append-only.** A new decision adds an entry and never replaces an
-  earlier one. `show` lists them oldest first. SQLite triggers also refuse
-  `UPDATE` and `DELETE` on decisions, which guards against mistakes, not
-  tampering: anyone who can write the file can change it.
+  earlier one. `show` lists them oldest first.
+- **Imported runs and findings are read-only.** The application only inserts
+  them. SQLite triggers refuse `UPDATE` and `DELETE` on `runs`, `findings` and
+  `decisions`, so an accidental SQL edit can't quietly change evidence or history.
+  This guards against mistakes. It is **not** tamper-proofing: anyone who can
+  write the database file can drop the triggers, edit rows or replace the file.
+- **When older databases are upgraded.** `list` and `show` open the database
+  read-only (SQLite `mode=ro`). They never install triggers or change the file,
+  so they also work on a read-only file. Databases made before the run and
+  finding triggers existed get all of them at the next successful `import` or
+  `decide`, in the same transaction as that write. Existing rows, IDs and
+  decision order are kept. If the write is rejected (invalid decision, wrong
+  account) or fails, the upgrade is rolled back with it, so a database never has
+  only some of the triggers.
+- **Read-only databases.** `import` and `decide` against a read-only file stop
+  with `Error: cannot write to ...: the database is read-only. Nothing saved.`
+  (exit 1).
 - `--as-of` defaults to today's **local** date, while decision timestamps are UTC,
   so the two can show different calendar dates.

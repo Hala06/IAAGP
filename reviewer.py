@@ -15,7 +15,9 @@ import json
 import os
 import sqlite3
 import sys
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
+from pathlib import Path
 
 from review import GRANT_FIELDS, ISO_DATE, STAFF_FIELDS, InputError, load, review
 
@@ -46,12 +48,23 @@ CREATE TABLE IF NOT EXISTS decisions (
     rationale               TEXT NOT NULL,
     decided_at_utc          TEXT NOT NULL
 );
--- The application only ever inserts decisions. These triggers stop accidental
--- edits through SQL too, but anyone who can write the file can drop them.
+-- The application only ever inserts runs, findings and decisions. These
+-- triggers stop accidental edits through SQL too, but anyone who can write
+-- the file can drop them. write_transaction() runs these statements at the start
+-- of every import and decision, so IF NOT EXISTS also adds missing triggers to
+-- databases made before them, in the same transaction as that write.
 CREATE TRIGGER IF NOT EXISTS decisions_no_update BEFORE UPDATE ON decisions
     BEGIN SELECT RAISE(ABORT, 'decision history is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS decisions_no_delete BEFORE DELETE ON decisions
     BEGIN SELECT RAISE(ABORT, 'decision history is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS findings_no_update BEFORE UPDATE ON findings
+    BEGIN SELECT RAISE(ABORT, 'imported findings are read-only'); END;
+CREATE TRIGGER IF NOT EXISTS findings_no_delete BEFORE DELETE ON findings
+    BEGIN SELECT RAISE(ABORT, 'imported findings are read-only'); END;
+CREATE TRIGGER IF NOT EXISTS runs_no_update BEFORE UPDATE ON runs
+    BEGIN SELECT RAISE(ABORT, 'imported runs are read-only'); END;
+CREATE TRIGGER IF NOT EXISTS runs_no_delete BEFORE DELETE ON runs
+    BEGIN SELECT RAISE(ABORT, 'imported runs are read-only'); END;
 """
 
 
@@ -59,12 +72,63 @@ def utc_now():
     return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
+def _split_statements(script):
+    """Split SCHEMA into single statements (trigger bodies contain semicolons)."""
+    statements, buffer = [], ''
+    for line in script.splitlines(keepends=True):
+        buffer += line
+        if sqlite3.complete_statement(buffer):
+            statements.append(buffer.strip())
+            buffer = ''
+    assert not buffer.strip(), 'SCHEMA ends with an incomplete statement'
+    return statements
+
+
+SCHEMA_STATEMENTS = _split_statements(SCHEMA)
+
+
 def connect(path):
-    conn = sqlite3.connect(path)
+    """Writable connection for import and decide. It runs no schema setup:
+    write_transaction() installs the schema together with the change it protects.
+    isolation_level=None means transactions are only the ones we start."""
+    conn = sqlite3.connect(path, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA foreign_keys = ON')
-    conn.executescript(SCHEMA)
     return conn
+
+
+def connect_readonly(path):
+    """Read-only connection for list and show. mode=ro never creates a missing
+    file and SQLite refuses every write, so reading can't change the database."""
+    conn = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+@contextmanager
+def write_transaction(conn):
+    """One IMMEDIATE transaction that first brings the schema up to date (tables
+    and all six triggers), then runs the caller's writes. Any exception rolls
+    everything back, so a failed upgrade can't leave some triggers installed,
+    and a rejected write leaves an older database without the upgrade."""
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        for statement in SCHEMA_STATEMENTS:
+            conn.execute(statement)
+        yield
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute('ROLLBACK')
+        raise
+    conn.execute('COMMIT')
+
+
+def is_readonly_error(error):
+    """True only for SQLite's 'attempt to write a readonly database' family."""
+    code = getattr(error, 'sqlite_errorcode', None)  # Python 3.11+
+    if code is None:
+        return 'readonly database' in str(error)
+    return code & 0xFF == getattr(sqlite3, 'SQLITE_READONLY', 8)
 
 
 def review_files(staff_path, grants_path, asof):
@@ -81,9 +145,9 @@ def import_run(conn, staff_path, grants_path, asof):
 
 
 def save_run(conn, staff_path, grants_path, asof, results):
-    """Save an already validated review. The inserts share one transaction,
-    so a failure part-way saves nothing."""
-    with conn:
+    """Save an already validated review. The schema upgrade and the inserts
+    share one transaction, so a failure part-way saves nothing."""
+    with write_transaction(conn):
         run_id = conn.execute(
             'INSERT INTO runs (review_date, staff_file, grants_file, grants_reviewed, imported_at_utc)'
             ' VALUES (?, ?, ?, ?, ?)',
@@ -153,16 +217,18 @@ def record_decision(conn, finding_id, account, decision, reviewer, rationale):
         raise ValueError('Reviewer name is required')
     if not rationale:
         raise ValueError('Rationale is required and cannot be blank')
-    row = conn.execute('SELECT grant_json FROM findings WHERE id = ?', (finding_id,)).fetchone()
-    if row is None:
-        raise LookupError(f'No finding with ID {finding_id}')
-    stored = json.loads(row['grant_json'])['id'].strip()
-    if account != stored:
-        raise AccountMismatch(
-            f'Account mismatch: finding {finding_id} is for account {stored!r}, '
-            f'not {account!r}. No decision recorded. '
-            f'Run "list" and "show {finding_id}" to check the target.')
-    with conn:
+    # The lookup, account check, schema upgrade and insert share one transaction:
+    # a rejected decision rolls back the upgrade too and leaves no changes.
+    with write_transaction(conn):
+        row = conn.execute('SELECT grant_json FROM findings WHERE id = ?', (finding_id,)).fetchone()
+        if row is None:
+            raise LookupError(f'No finding with ID {finding_id}')
+        stored = json.loads(row['grant_json'])['id'].strip()
+        if account != stored:
+            raise AccountMismatch(
+                f'Account mismatch: finding {finding_id} is for account {stored!r}, '
+                f'not {account!r}. No decision recorded. '
+                f'Run "list" and "show {finding_id}" to check the target.')
         conn.execute(
             'INSERT INTO decisions (finding_id, decision, reviewer_self_reported, rationale, decided_at_utc)'
             ' VALUES (?, ?, ?, ?, ?)',
@@ -246,7 +312,8 @@ def main(argv=None):
               file=sys.stderr)
         return 1
 
-    conn = connect(args.db)
+    # list and show only read. They open read-only and never upgrade the schema.
+    conn = connect_readonly(args.db) if args.command in ('list', 'show') else connect(args.db)
     try:
         if args.command == 'import':
             run_id = save_run(conn, args.staff, args.grants, args.as_of, results)
@@ -271,6 +338,12 @@ def main(argv=None):
             print(f'Recorded for finding {args.finding}, account {account}: {decision}')
     except (LookupError, ValueError) as e:
         print(f'Error: {e}', file=sys.stderr)
+        return 1
+    except sqlite3.OperationalError as e:
+        if not is_readonly_error(e):
+            raise  # keep the real cause of any other SQLite failure
+        print(f'Error: cannot write to {args.db}: the database is read-only. Nothing saved.',
+              file=sys.stderr)
         return 1
     finally:
         conn.close()
