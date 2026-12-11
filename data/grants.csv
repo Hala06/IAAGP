@@ -1,0 +1,6 @@
+id,access,expires
+E001,admin,
+E002,admin,
+E003,employee,
+E004,temporary,2026-11-30
+E999,read,
