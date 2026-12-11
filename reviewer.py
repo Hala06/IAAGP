@@ -5,11 +5,14 @@
   python reviewer.py show FINDING_ID
   python reviewer.py decide FINDING_ID --account ID --decision DECISION --reviewer NAME --rationale TEXT
 
-Every command takes --db PATH (default iaagp.db). Fictional data only.
+--db PATH (default iaagp.db) goes before the subcommand, for example
+  python reviewer.py --db demo.db list
+Only import creates a database. Fictional data only.
 Reviewer names are self-reported: there is no login, so a name is not verified.
 """
 import argparse
 import json
+import os
 import sqlite3
 import sys
 from datetime import date, datetime, timezone
@@ -64,12 +67,22 @@ def connect(path):
     return conn
 
 
+def review_files(staff_path, grants_path, asof):
+    """Read and validate both CSV files. Touches no database.
+    Raises InputError for invalid content and OSError for unreadable files."""
+    return review(load(staff_path, STAFF_FIELDS), load(grants_path, GRANT_FIELDS),
+                  asof, str(staff_path), str(grants_path))
+
+
 def import_run(conn, staff_path, grants_path, asof):
-    """Review the CSV files and save the run. Returns the new run ID.
-    The whole review finishes before anything is written, and the inserts share
-    one transaction, so invalid input or a failure part-way saves nothing."""
-    results = review(load(staff_path, STAFF_FIELDS), load(grants_path, GRANT_FIELDS),
-                     asof, str(staff_path), str(grants_path))
+    """Review the CSV files and save the run. Returns the new run ID."""
+    return save_run(conn, staff_path, grants_path, asof,
+                    review_files(staff_path, grants_path, asof))
+
+
+def save_run(conn, staff_path, grants_path, asof, results):
+    """Save an already validated review. The inserts share one transaction,
+    so a failure part-way saves nothing."""
     with conn:
         run_id = conn.execute(
             'INSERT INTO runs (review_date, staff_file, grants_file, grants_reviewed, imported_at_utc)'
@@ -210,16 +223,33 @@ def main(argv=None):
     p.add_argument('--rationale', required=True)
     args = parser.parse_args(argv)
 
+    if args.command == 'import':
+        # Read and validate both CSV files before opening the database, so a
+        # bad or missing file never creates a database or changes an existing one.
+        try:
+            results = review_files(args.staff, args.grants, args.as_of)
+        except InputError as e:
+            print('Input error - nothing saved:', file=sys.stderr)
+            for problem in e.problems:
+                print('  ' + problem, file=sys.stderr)
+            return 2
+        except OSError as e:
+            print(f'Error: cannot read {e.filename}: {e.strerror}. Nothing saved.', file=sys.stderr)
+            return 1
+        except ValueError as e:  # e.g. a file that is not UTF-8 text
+            print(f'Error: {e}. Nothing saved.', file=sys.stderr)
+            return 1
+    elif not os.path.isfile(args.db):
+        # sqlite3.connect would silently create an empty database here.
+        print(f'Error: database not found: {args.db} (no file was created). '
+              'Check the path, or run import first. --db goes before the subcommand.',
+              file=sys.stderr)
+        return 1
+
     conn = connect(args.db)
     try:
         if args.command == 'import':
-            try:
-                run_id = import_run(conn, args.staff, args.grants, args.as_of)
-            except InputError as e:
-                print('Input error - nothing saved:', file=sys.stderr)
-                for problem in e.problems:
-                    print('  ' + problem, file=sys.stderr)
-                return 2
+            run_id = save_run(conn, args.staff, args.grants, args.as_of, results)
             n = len(list_findings(conn, run_id))
             total = conn.execute('SELECT grants_reviewed FROM runs WHERE id = ?', (run_id,)).fetchone()[0]
             print(f'Saved run {run_id} (review date {args.as_of}): {total} grants reviewed, {n} findings.')
@@ -227,7 +257,9 @@ def main(argv=None):
             print(f"{'ID':<4}{'RUN':<5}{'RECORD':<8}{'GRANT':<17}{'FINDINGS':<56}LATEST DECISION")
             for row in list_findings(conn, args.run):
                 g = json.loads(row['grant_json'])
-                grant = f"{g['id'].strip()} {g['access'].strip()}"
+                # A short CSV row stores missing fields as null. Display them as
+                # blank; show still prints the stored evidence unchanged.
+                grant = f"{(g.get('id') or '').strip()} {(g.get('access') or '').strip()}".strip()
                 reasons = '; '.join(json.loads(row['reasons_json']))
                 print(f"{row['id']:<4}{row['run_id']:<5}{row['record']:<8}{grant:<17}{reasons:<56}"
                       f"{row['latest_decision'] or '(none)'}")

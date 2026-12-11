@@ -72,14 +72,80 @@ def test_invalid_import_leaves_no_partial_run(db):
     assert counts(conn) == before == [1, 4, 0]
 
 
-def test_cli_invalid_import_exits_2_and_saves_nothing(db):
+def test_cli_invalid_import_exits_2_and_creates_no_database(db):
     proc = cli(db, "import", BAD_STAFF, BAD_GRANTS, "--as-of", "2026-12-10")
     assert proc.returncode == 2
     assert proc.stdout == ""
     assert proc.stderr.startswith("Input error - nothing saved:")
-    conn = connect(db)
-    assert counts(conn) == [0, 0, 0]
-    conn.close()
+    assert not db.exists()
+
+
+def test_cli_invalid_import_leaves_existing_database_unchanged(db):
+    assert cli(db, "import", STAFF, GRANTS, "--as-of", "2026-12-10").returncode == 0
+    before = db.read_bytes()
+    proc = cli(db, "import", BAD_STAFF, BAD_GRANTS, "--as-of", "2026-12-10")
+    assert proc.returncode == 2
+    assert db.read_bytes() == before
+
+
+# --- missing files ---------------------------------------------------------
+
+@pytest.mark.parametrize("which", ["staff", "grants"])
+def test_cli_missing_csv_is_a_clear_error_and_creates_no_database(db, tmp_path, which):
+    missing = tmp_path / f"no_such_{which}.csv"
+    staff, grants = (missing, GRANTS) if which == "staff" else (STAFF, missing)
+    proc = cli(db, "import", staff, grants, "--as-of", "2026-12-10")
+    assert proc.returncode == 1
+    assert proc.stdout == ""
+    assert "Traceback" not in proc.stderr
+    assert proc.stderr.strip() == f"Error: cannot read {missing}: No such file or directory. Nothing saved."
+    assert not db.exists()
+
+
+def test_cli_missing_csv_leaves_existing_database_unchanged(db, tmp_path):
+    assert cli(db, "import", STAFF, GRANTS, "--as-of", "2026-12-10").returncode == 0
+    before = db.read_bytes()
+    proc = cli(db, "import", tmp_path / "no_such_staff.csv", GRANTS, "--as-of", "2026-12-10")
+    assert proc.returncode == 1
+    assert "Traceback" not in proc.stderr
+    assert db.read_bytes() == before
+
+
+@pytest.mark.parametrize("args", [
+    ["list"],
+    ["show", "1"],
+    ["decide", "1", "--account", "E002", "--decision", "Escalate",
+     "--reviewer", "R", "--rationale", "why"],
+])
+def test_cli_missing_database_fails_without_creating_it(tmp_path, args):
+    missing = tmp_path / "demoo.db"
+    proc = cli(missing, *args)
+    assert proc.returncode == 1
+    assert proc.stdout == ""
+    assert proc.stderr.startswith(f"Error: database not found: {missing} (no file was created).")
+    assert "--db goes before the subcommand" in proc.stderr
+    assert not missing.exists()
+
+
+# --- display ---------------------------------------------------------------
+
+def test_cli_list_and_show_handle_short_grant_row(db, tmp_path):
+    # From the f7559f4 review: a grant row with only an id is valid input, and
+    # csv.DictReader stores its missing fields as None.
+    short = tmp_path / "short_grants.csv"
+    short.write_text("id,access,expires\nE001,admin,\nX100\n")
+    imported = cli(db, "import", STAFF, short, "--as-of", "2026-12-10")
+    assert imported.returncode == 0, imported.stderr
+    assert imported.stdout.strip() == "Saved run 1 (review date 2026-12-10): 2 grants reviewed, 1 findings."
+
+    listed = cli(db, "list")
+    assert listed.returncode == 0, listed.stderr
+    [row] = listed.stdout.splitlines()[1:]
+    assert row.split() == ["1", "1", "3", "X100", "Unknown", "owner", "(none)"]
+
+    shown = cli(db, "show", "1")
+    assert shown.returncode == 0, shown.stderr
+    assert '  grant: {"id": "X100", "access": null, "expires": null}' in shown.stdout.splitlines()
 
 
 # --- targeting the right account ------------------------------------------
