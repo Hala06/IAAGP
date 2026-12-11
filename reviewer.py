@@ -1,0 +1,249 @@
+"""Reviewer workflow: save a CSV review as a run in SQLite, then record decisions.
+
+  python reviewer.py import STAFF.csv GRANTS.csv [--as-of YYYY-MM-DD]
+  python reviewer.py list [--run N]
+  python reviewer.py show FINDING_ID
+  python reviewer.py decide FINDING_ID --account ID --decision DECISION --reviewer NAME --rationale TEXT
+
+Every command takes --db PATH (default iaagp.db). Fictional data only.
+Reviewer names are self-reported: there is no login, so a name is not verified.
+"""
+import argparse
+import json
+import sqlite3
+import sys
+from datetime import date, datetime, timezone
+
+from review import GRANT_FIELDS, ISO_DATE, STAFF_FIELDS, InputError, load, review
+
+DECISIONS = ('Recommend revocation', 'Accept exception', 'Escalate')
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+    id               INTEGER PRIMARY KEY,
+    review_date      TEXT NOT NULL,
+    staff_file       TEXT NOT NULL,
+    grants_file      TEXT NOT NULL,
+    grants_reviewed  INTEGER NOT NULL,
+    imported_at_utc  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS findings (
+    id            INTEGER PRIMARY KEY,
+    run_id        INTEGER NOT NULL REFERENCES runs(id),
+    record        INTEGER NOT NULL,   -- CSV record number in the grants file
+    grant_json    TEXT NOT NULL,      -- original grant row, untrimmed
+    owner_json    TEXT,               -- original staff row, or NULL if unknown owner
+    reasons_json  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS decisions (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    finding_id              INTEGER NOT NULL REFERENCES findings(id),
+    decision                TEXT NOT NULL,
+    reviewer_self_reported  TEXT NOT NULL,
+    rationale               TEXT NOT NULL,
+    decided_at_utc          TEXT NOT NULL
+);
+-- The application only ever inserts decisions. These triggers stop accidental
+-- edits through SQL too, but anyone who can write the file can drop them.
+CREATE TRIGGER IF NOT EXISTS decisions_no_update BEFORE UPDATE ON decisions
+    BEGIN SELECT RAISE(ABORT, 'decision history is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS decisions_no_delete BEFORE DELETE ON decisions
+    BEGIN SELECT RAISE(ABORT, 'decision history is append-only'); END;
+"""
+
+
+def utc_now():
+    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def connect(path):
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute('PRAGMA foreign_keys = ON')
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def import_run(conn, staff_path, grants_path, asof):
+    """Review the CSV files and save the run. Returns the new run ID.
+    The whole review finishes before anything is written, and the inserts share
+    one transaction, so invalid input or a failure part-way saves nothing."""
+    results = review(load(staff_path, STAFF_FIELDS), load(grants_path, GRANT_FIELDS),
+                     asof, str(staff_path), str(grants_path))
+    with conn:
+        run_id = conn.execute(
+            'INSERT INTO runs (review_date, staff_file, grants_file, grants_reviewed, imported_at_utc)'
+            ' VALUES (?, ?, ?, ?, ?)',
+            (asof.isoformat(), str(staff_path), str(grants_path), len(results), utc_now()),
+        ).lastrowid
+        conn.executemany(
+            'INSERT INTO findings (run_id, record, grant_json, owner_json, reasons_json)'
+            ' VALUES (?, ?, ?, ?, ?)',
+            [(run_id, r['row'], json.dumps(r['grant']),
+              None if r['owner'] is None else json.dumps(r['owner']), json.dumps(r['review']))
+             for r in results if r['review']],
+        )
+    return run_id
+
+
+def list_findings(conn, run_id=None):
+    sql = """
+        SELECT f.id, f.run_id, f.record, f.grant_json, f.reasons_json,
+               (SELECT d.decision FROM decisions d WHERE d.finding_id = f.id
+                ORDER BY d.id DESC LIMIT 1) AS latest_decision
+        FROM findings f {where} ORDER BY f.id"""
+    if run_id is None:
+        return conn.execute(sql.format(where='')).fetchall()
+    return conn.execute(sql.format(where='WHERE f.run_id = ?'), (run_id,)).fetchall()
+
+
+def get_finding(conn, finding_id):
+    f = conn.execute(
+        'SELECT f.*, r.review_date, r.staff_file, r.grants_file, r.imported_at_utc'
+        ' FROM findings f JOIN runs r ON r.id = f.run_id WHERE f.id = ?', (finding_id,),
+    ).fetchone()
+    if f is None:
+        raise LookupError(f'No finding with ID {finding_id}')
+    decisions = conn.execute(
+        # id is the insertion sequence: it orders decisions even when two share
+        # the same one-second UTC timestamp.
+        'SELECT decision, reviewer_self_reported, rationale, decided_at_utc'
+        ' FROM decisions WHERE finding_id = ? ORDER BY id', (finding_id,),
+    ).fetchall()
+    return dict(
+        id=f['id'], run_id=f['run_id'], record=f['record'], review_date=f['review_date'],
+        staff_file=f['staff_file'], grants_file=f['grants_file'], imported_at_utc=f['imported_at_utc'],
+        grant=json.loads(f['grant_json']),
+        owner=None if f['owner_json'] is None else json.loads(f['owner_json']),
+        reasons=json.loads(f['reasons_json']),
+        decisions=[dict(d) for d in decisions],
+    )
+
+
+class AccountMismatch(ValueError):
+    """The reviewer named a different account from the one the finding is about."""
+
+
+def record_decision(conn, finding_id, account, decision, reviewer, rationale):
+    """Append a decision and return the finding's account ID. Earlier decisions
+    are never changed. `account` must match the finding's grant ID (trimmed,
+    case-sensitive), so a decision can't land on the wrong finding by mistake.
+    The grant ID is used, not the owner, so this works for unknown owners too."""
+    canonical = {d.casefold(): d for d in DECISIONS}.get((decision or '').strip().casefold())
+    if canonical is None:
+        raise ValueError(f"Decision must be one of: {', '.join(DECISIONS)}")
+    account = (account or '').strip()
+    reviewer, rationale = (reviewer or '').strip(), (rationale or '').strip()
+    if not account:
+        raise ValueError('Account ID is required')
+    if not reviewer:
+        raise ValueError('Reviewer name is required')
+    if not rationale:
+        raise ValueError('Rationale is required and cannot be blank')
+    row = conn.execute('SELECT grant_json FROM findings WHERE id = ?', (finding_id,)).fetchone()
+    if row is None:
+        raise LookupError(f'No finding with ID {finding_id}')
+    stored = json.loads(row['grant_json'])['id'].strip()
+    if account != stored:
+        raise AccountMismatch(
+            f'Account mismatch: finding {finding_id} is for account {stored!r}, '
+            f'not {account!r}. No decision recorded. '
+            f'Run "list" and "show {finding_id}" to check the target.')
+    with conn:
+        conn.execute(
+            'INSERT INTO decisions (finding_id, decision, reviewer_self_reported, rationale, decided_at_utc)'
+            ' VALUES (?, ?, ?, ?, ?)',
+            (finding_id, canonical, reviewer, rationale, utc_now()),
+        )
+    return stored, canonical
+
+
+# --- command line ------------------------------------------------------------
+
+def review_date(text):
+    if not ISO_DATE.fullmatch(text):
+        raise argparse.ArgumentTypeError(f'{text!r} is not a date as YYYY-MM-DD')
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f'{text!r} is not a real date') from None
+
+
+def print_finding(f):
+    print(f"Finding {f['id']} (run {f['run_id']}, grants record {f['record']})")
+    print(f"Review date: {f['review_date']}    Imported (UTC): {f['imported_at_utc']}")
+    print(f"Source files: {f['staff_file']}, {f['grants_file']}")
+    print('Findings:')
+    for reason in f['reasons']:
+        print(f'  - {reason}')
+    print('Evidence (original values as imported):')
+    print(f"  grant: {json.dumps(f['grant'])}")
+    print(f"  owner: {json.dumps(f['owner'])}")
+    print(f"Decision history ({len(f['decisions'])}, oldest first):")
+    if not f['decisions']:
+        print('  (none)')
+    for n, d in enumerate(f['decisions'], 1):
+        print(f"  {n}. {d['decided_at_utc']}  {d['decision']}")
+        print(f"     Reviewer (self-reported): {d['reviewer_self_reported']}")
+        print(f"     Rationale: {d['rationale']}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--db', default='iaagp.db', help='SQLite file (default: iaagp.db)')
+    sub = parser.add_subparsers(dest='command', required=True)
+    p = sub.add_parser('import', help='review CSV files and save the run')
+    p.add_argument('staff')
+    p.add_argument('grants')
+    p.add_argument('--as-of', type=review_date, default=date.today(),
+                   help='review date as YYYY-MM-DD (default: today)')
+    p = sub.add_parser('list', help='list saved findings')
+    p.add_argument('--run', type=int)
+    p = sub.add_parser('show', help='show one finding with its evidence and decisions')
+    p.add_argument('finding', type=int)
+    p = sub.add_parser('decide', help='append a decision to a finding')
+    p.add_argument('finding', type=int)
+    p.add_argument('--account', required=True,
+                   help="the finding's grant account ID, to confirm the target (see list/show)")
+    p.add_argument('--decision', required=True, help=' | '.join(DECISIONS))
+    p.add_argument('--reviewer', required=True, help='your name (self-reported, not verified)')
+    p.add_argument('--rationale', required=True)
+    args = parser.parse_args(argv)
+
+    conn = connect(args.db)
+    try:
+        if args.command == 'import':
+            try:
+                run_id = import_run(conn, args.staff, args.grants, args.as_of)
+            except InputError as e:
+                print('Input error - nothing saved:', file=sys.stderr)
+                for problem in e.problems:
+                    print('  ' + problem, file=sys.stderr)
+                return 2
+            n = len(list_findings(conn, run_id))
+            total = conn.execute('SELECT grants_reviewed FROM runs WHERE id = ?', (run_id,)).fetchone()[0]
+            print(f'Saved run {run_id} (review date {args.as_of}): {total} grants reviewed, {n} findings.')
+        elif args.command == 'list':
+            print(f"{'ID':<4}{'RUN':<5}{'RECORD':<8}{'GRANT':<17}{'FINDINGS':<56}LATEST DECISION")
+            for row in list_findings(conn, args.run):
+                g = json.loads(row['grant_json'])
+                grant = f"{g['id'].strip()} {g['access'].strip()}"
+                reasons = '; '.join(json.loads(row['reasons_json']))
+                print(f"{row['id']:<4}{row['run_id']:<5}{row['record']:<8}{grant:<17}{reasons:<56}"
+                      f"{row['latest_decision'] or '(none)'}")
+        elif args.command == 'show':
+            print_finding(get_finding(conn, args.finding))
+        elif args.command == 'decide':
+            account, decision = record_decision(conn, args.finding, args.account,
+                                                args.decision, args.reviewer, args.rationale)
+            print(f'Recorded for finding {args.finding}, account {account}: {decision}')
+    except (LookupError, ValueError) as e:
+        print(f'Error: {e}', file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
