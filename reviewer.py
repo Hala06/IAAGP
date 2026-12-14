@@ -9,6 +9,7 @@
   python reviewer.py --db demo.db list
 Only import creates a database. Fictional data only.
 Reviewer names are self-reported: there is no login, so a name is not verified.
+Part of IAAGP - Identity and Access Audit & Governance Platform.
 """
 import argparse
 import json
@@ -198,7 +199,15 @@ def get_finding(conn, finding_id):
 
 
 class AccountMismatch(ValueError):
-    """The reviewer named a different account from the one the finding is about."""
+    """The reviewer named a different account from the one the finding is about.
+    The attributes let callers other than the CLI word their own message."""
+
+    def __init__(self, finding_id, expected, given):
+        self.finding_id, self.expected, self.given = finding_id, expected, given
+        super().__init__(
+            f'Account mismatch: finding {finding_id} is for account {expected!r}, '
+            f'not {given!r}. No decision recorded. '
+            f'Run "list" and "show {finding_id}" to check the target.')
 
 
 def record_decision(conn, finding_id, account, decision, reviewer, rationale):
@@ -225,10 +234,7 @@ def record_decision(conn, finding_id, account, decision, reviewer, rationale):
             raise LookupError(f'No finding with ID {finding_id}')
         stored = json.loads(row['grant_json'])['id'].strip()
         if account != stored:
-            raise AccountMismatch(
-                f'Account mismatch: finding {finding_id} is for account {stored!r}, '
-                f'not {account!r}. No decision recorded. '
-                f'Run "list" and "show {finding_id}" to check the target.')
+            raise AccountMismatch(finding_id, stored, account)
         conn.execute(
             'INSERT INTO decisions (finding_id, decision, reviewer_self_reported, rationale, decided_at_utc)'
             ' VALUES (?, ?, ?, ?, ?)',

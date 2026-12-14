@@ -1,6 +1,7 @@
 """Run python review.py for the demo or python review.py staff.csv grants.csv.
 staff headers: id,status,role. grants headers: id,access,expires (ISO date or blank).
 Fictional policy. Read-only recommendations require human review.
+Part of IAAGP - Identity and Access Audit & Governance Platform.
 """
 import csv,sys,json,re
 from datetime import date
@@ -20,13 +21,18 @@ def clean(row,fields):
     The original row is never modified, so the report shows what the file said."""
     return {f:(row.get(f) or '').strip() for f in fields}
 
+def read_rows(f,fields,name):
+    """Read CSV rows from an open text stream after checking that it has every
+    required column. `name` labels the source in error messages."""
+    reader=csv.DictReader(f)
+    missing=[c for c in fields if c not in (reader.fieldnames or [])]
+    if missing: raise InputError([f"{name}: missing required column(s): {', '.join(missing)}"])
+    return list(reader)
+
 def load(path,fields):
     """Read a CSV file after checking that it has every required column."""
     with open(path,newline='',encoding='utf-8-sig') as f:
-        reader=csv.DictReader(f)
-        missing=[c for c in fields if c not in (reader.fieldnames or [])]
-        if missing: raise InputError([f"{path}: missing required column(s): {', '.join(missing)}"])
-        return list(reader)
+        return read_rows(f,fields,path)
 
 def review(staff,grants,asof,staff_name='staff',grants_name='grants'):
     """Return one result per grant, or raise InputError listing every input problem.
