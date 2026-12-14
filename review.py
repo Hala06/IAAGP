@@ -10,6 +10,17 @@ STAFF_FIELDS=('id','status','role')
 GRANT_FIELDS=('id','access','expires')
 ISO_DATE=re.compile(r'\d{4}-\d{2}-\d{2}')
 
+# Stable machine-readable code for each finding reason. The descriptions are
+# what the JSON report, the CLI and the database have always used, so they stay
+# exactly as they are; the codes are looked up from them.
+REASONS={
+    'unknown_owner':'Unknown owner',
+    'owner_not_active':'Owner not confirmed active',
+    'admin_outside_it':'Admin outside approved IT role',
+    'expired_grant':'Expired grant',
+}
+REASON_CODES={description:code for code,description in REASONS.items()}
+
 class InputError(ValueError):
     """The input cannot be reviewed. Holds every problem found, one message each."""
     def __init__(self,problems):
@@ -34,12 +45,21 @@ def load(path,fields):
     with open(path,newline='',encoding='utf-8-sig') as f:
         return read_rows(f,fields,path)
 
+def missing_fields(raw,fields,name,line):
+    """A field that is absent from a record (csv.DictReader gives None when a
+    record has fewer columns than the header) is different from an empty one
+    (''), which stays valid wherever a blank value is allowed."""
+    return [f"{name} record {line}, field '{f}': missing, the record has fewer columns than the header"
+            " (give an empty value, e.g. a trailing comma, if there is none)"
+            for f in fields if raw.get(f) is None]
+
 def review(staff,grants,asof,staff_name='staff',grants_name='grants'):
     """Return one result per grant, or raise InputError listing every input problem.
     Nothing is returned when the input is invalid, so callers never see a partial report."""
     problems=[]
     people={}  # trimmed id -> (CSV record number, original row, cleaned row)
     for line,raw in enumerate(staff,2):
+        problems+=missing_fields(raw,STAFF_FIELDS,staff_name,line)
         p=clean(raw,STAFF_FIELDS)
         where=f"{staff_name} record {line}, field 'id'"
         if not p['id']: problems.append(f"{where}: staff ID is blank")
@@ -47,6 +67,7 @@ def review(staff,grants,asof,staff_name='staff',grants_name='grants'):
         else: people[p['id']]=(line,raw,p)
     checked=[]
     for line,raw in enumerate(grants,2):
+        problems+=missing_fields(raw,GRANT_FIELDS,grants_name,line)
         g=clean(raw,GRANT_FIELDS)
         if not g['id']: problems.append(f"{grants_name} record {line}, field 'id': grant owner ID is blank")
         expires=None
@@ -62,10 +83,10 @@ def review(staff,grants,asof,staff_name='staff',grants_name='grants'):
     for line,raw,g,expires in checked:
         _,owner,p=people.get(g['id'],(None,None,None))
         reasons=[]
-        if not p: reasons.append('Unknown owner')
-        elif p['status'].casefold()!='active': reasons.append('Owner not confirmed active')
-        if g['access'].casefold()=='admin' and (not p or p['role'].casefold()!='it'): reasons.append('Admin outside approved IT role')
-        if expires and expires<asof: reasons.append('Expired grant')
+        if not p: reasons.append(REASONS['unknown_owner'])
+        elif p['status'].casefold()!='active': reasons.append(REASONS['owner_not_active'])
+        if g['access'].casefold()=='admin' and (not p or p['role'].casefold()!='it'): reasons.append(REASONS['admin_outside_it'])
+        if expires and expires<asof: reasons.append(REASONS['expired_grant'])
         result.append(dict(row=line,grant=raw,owner=owner,asof=str(asof),review=reasons))
     return result
 

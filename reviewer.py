@@ -132,6 +132,22 @@ def is_readonly_error(error):
     return code & 0xFF == getattr(sqlite3, 'SQLITE_READONLY', 8)
 
 
+def database_problem(error, path, setting='--db path'):
+    """A clear message when `path` can't be used as an IAAGP database, or None
+    for any other SQLite error so its real cause is kept. `setting` names what
+    the user should check."""
+    code = getattr(error, 'sqlite_errorcode', None)
+    unusable = (getattr(sqlite3, 'SQLITE_NOTADB', 26), getattr(sqlite3, 'SQLITE_CORRUPT', 11))
+    text = str(error)
+    if (code is not None and code & 0xFF in unusable) or 'file is not a database' in text:
+        return (f'{path} is not a usable IAAGP database (SQLite says: {text}). '
+                f'Check the {setting}: it should be a file created by an import. Nothing was changed.')
+    if 'no such table' in text:
+        return (f'{path} is a SQLite file but not an IAAGP database (it has no review tables). '
+                f'Check the {setting}, or run an import first. Nothing was changed.')
+    return None
+
+
 def review_files(staff_path, grants_path, asof):
     """Read and validate both CSV files. Touches no database.
     Raises InputError for invalid content and OSError for unreadable files."""
@@ -318,17 +334,19 @@ def main(argv=None):
               file=sys.stderr)
         return 1
 
-    # list and show only read. They open read-only and never upgrade the schema.
-    conn = connect_readonly(args.db) if args.command in ('list', 'show') else connect(args.db)
+    conn = None
     try:
+        # list and show only read. They open read-only and never upgrade the schema.
+        conn = connect_readonly(args.db) if args.command in ('list', 'show') else connect(args.db)
         if args.command == 'import':
             run_id = save_run(conn, args.staff, args.grants, args.as_of, results)
             n = len(list_findings(conn, run_id))
             total = conn.execute('SELECT grants_reviewed FROM runs WHERE id = ?', (run_id,)).fetchone()[0]
             print(f'Saved run {run_id} (review date {args.as_of}): {total} grants reviewed, {n} findings.')
         elif args.command == 'list':
+            rows = list_findings(conn, args.run)  # before the header, so an error prints alone
             print(f"{'ID':<4}{'RUN':<5}{'RECORD':<8}{'GRANT':<17}{'FINDINGS':<56}LATEST DECISION")
-            for row in list_findings(conn, args.run):
+            for row in rows:
                 g = json.loads(row['grant_json'])
                 # A short CSV row stores missing fields as null. Display them as
                 # blank; show still prints the stored evidence unchanged.
@@ -345,14 +363,19 @@ def main(argv=None):
     except (LookupError, ValueError) as e:
         print(f'Error: {e}', file=sys.stderr)
         return 1
-    except sqlite3.OperationalError as e:
-        if not is_readonly_error(e):
+    except sqlite3.DatabaseError as e:  # includes OperationalError
+        if isinstance(e, sqlite3.OperationalError) and is_readonly_error(e):
+            print(f'Error: cannot write to {args.db}: the database is read-only. Nothing saved.',
+                  file=sys.stderr)
+            return 1
+        problem = database_problem(e, args.db)
+        if problem is None:
             raise  # keep the real cause of any other SQLite failure
-        print(f'Error: cannot write to {args.db}: the database is read-only. Nothing saved.',
-              file=sys.stderr)
+        print(f'Error: {problem}', file=sys.stderr)
         return 1
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
     return 0
 
 

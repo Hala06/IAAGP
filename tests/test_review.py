@@ -202,3 +202,89 @@ def test_cli_demo_unchanged():
     proc = run_cli()
     assert proc.returncode == 0
     assert '"review": [' in proc.stdout
+
+
+# --- structurally incomplete records (Phase 2.5) -----------------------------
+
+MISSING = ("{name} record {n}, field '{f}': missing, the record has fewer columns than the header"
+           " (give an empty value, e.g. a trailing comma, if there is none)")
+
+
+def test_short_grant_record_is_an_input_error(tmp_path):
+    path = write(tmp_path, "grants.csv", "id,access,expires\nA,read,\nX100\nB,admin\n")
+    with pytest.raises(InputError) as err:
+        review([staff_row()], load(path, GRANT_FIELDS), ASOF, grants_name="g.csv")
+    assert err.value.problems == [
+        MISSING.format(name="g.csv", n=3, f="access"),
+        MISSING.format(name="g.csv", n=3, f="expires"),
+        MISSING.format(name="g.csv", n=4, f="expires")]
+
+
+def test_short_staff_record_is_an_input_error(tmp_path):
+    path = write(tmp_path, "staff.csv", "id,status,role\nA,active,IT\nB,active\n")
+    with pytest.raises(InputError) as err:
+        review(load(path, STAFF_FIELDS), [grant_row()], ASOF, staff_name="s.csv")
+    assert err.value.problems == [MISSING.format(name="s.csv", n=3, f="role")]
+
+
+def test_explicitly_empty_optional_field_stays_valid(tmp_path):
+    # The trailing comma gives expires = "" (empty), not a missing field.
+    path = write(tmp_path, "grants.csv", "id,access,expires\nA,read,\n")
+    [result] = review([staff_row()], load(path, GRANT_FIELDS), ASOF)
+    assert result["grant"] == {"id": "A", "access": "read", "expires": ""}
+    assert result["review"] == []
+
+
+def test_explicitly_empty_required_value_keeps_its_own_error(tmp_path):
+    # Present but empty is a different problem from missing.
+    path = write(tmp_path, "grants.csv", "id,access,expires\n,read,\n")
+    with pytest.raises(InputError) as err:
+        review([staff_row()], load(path, GRANT_FIELDS), ASOF, grants_name="g.csv")
+    assert err.value.problems == ["g.csv record 2, field 'id': grant owner ID is blank"]
+
+
+def test_missing_non_required_column_is_not_an_error(tmp_path):
+    # Only the required columns must be present in every record.
+    path = write(tmp_path, "grants.csv", "id,access,expires,notes\nA,read,\n")
+    assert reasons([staff_row()], load(path, GRANT_FIELDS)) == [[]]
+
+
+def test_missing_fields_are_reported_with_every_other_problem(tmp_path):
+    staff = write(tmp_path, "staff.csv", "id,status,role\nA,active\nA,active,IT\n")
+    grants = write(tmp_path, "grants.csv", "id,access,expires\nA,read,soon\nB\n")
+    with pytest.raises(InputError) as err:
+        review(load(staff, STAFF_FIELDS), load(grants, GRANT_FIELDS), ASOF, "s.csv", "g.csv")
+    assert err.value.problems == [
+        MISSING.format(name="s.csv", n=2, f="role"),
+        "s.csv record 3, field 'id': duplicate staff ID 'A' (first seen on record 2)",
+        "g.csv record 2, field 'expires': got 'soon', expected a date as YYYY-MM-DD or blank",
+        MISSING.format(name="g.csv", n=3, f="access"),
+        MISSING.format(name="g.csv", n=3, f="expires")]
+
+
+def test_cli_report_refuses_short_record(tmp_path):
+    staff = write(tmp_path, "staff.csv", "id,status,role\nA,active,IT\n")
+    grants = write(tmp_path, "grants.csv", "id,access,expires\nA,admin\n")
+    proc = run_cli(staff, grants)
+    assert (proc.returncode, proc.stdout) == (2, "")
+    assert proc.stderr.splitlines()[1] == "  " + MISSING.format(name=grants, n=2, f="expires")
+
+
+# --- stable reason codes (Phase 2.5) -----------------------------------------
+
+def test_reason_codes_map_to_the_unchanged_descriptions():
+    from review import REASON_CODES, REASONS
+    assert REASONS == {
+        "unknown_owner": "Unknown owner",
+        "owner_not_active": "Owner not confirmed active",
+        "admin_outside_it": "Admin outside approved IT role",
+        "expired_grant": "Expired grant"}
+    assert REASON_CODES == {d: c for c, d in REASONS.items()}
+
+
+def test_report_still_uses_descriptions():
+    staff = [staff_row("B", "Sales", "left")]
+    grants = [grant_row("B", "admin", "2026-12-09"), grant_row("Z")]
+    assert reasons(staff, grants) == [
+        ["Owner not confirmed active", "Admin outside approved IT role", "Expired grant"],
+        ["Unknown owner"]]

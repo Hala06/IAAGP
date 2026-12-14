@@ -7,6 +7,7 @@ so the API has no rules of its own and no way to change stored evidence.
 import json
 from collections import Counter
 
+from review import REASON_CODES, REASONS
 from reviewer import DECISIONS
 
 FINDING_STATUSES = ('undecided', 'decided')
@@ -29,19 +30,26 @@ def field_text(value):
     return (value or '').strip() if isinstance(value, str) else ''
 
 
+def reason_fields(descriptions):
+    """Stored descriptions plus their stable codes, in the same order. Stored
+    data has always held the descriptions, so older databases need no change."""
+    return dict(reasons=descriptions, reason_codes=[REASON_CODES.get(d) for d in descriptions])
+
+
 def finding_row(row):
     grant = json.loads(row['grant_json'])
     return dict(
         id=row['id'], run_id=row['run_id'], record=row['record'],
         account=field_text(grant.get('id')), access=field_text(grant.get('access')),
-        reasons=json.loads(row['reasons_json']),
+        **reason_fields(json.loads(row['reasons_json'])),
         latest_decision=row['latest_decision'], decision_count=row['decision_count'],
     )
 
 
-def find_findings(conn, run_id=None, status=None, decision=None, limit=100, offset=0):
-    """Findings in ID order, filtered by run and by decision status. `decision`
-    matches the latest decision only, i.e. where each finding stands now."""
+def find_findings(conn, run_id=None, status=None, decision=None, reason=None, limit=100, offset=0):
+    """Findings in ID order, filtered by run, decision status and reason code.
+    `decision` matches the latest decision only, i.e. where each finding stands
+    now. `reason` matches findings that include that reason among others."""
     where, params = [], []
     if run_id is not None:
         where.append('run_id = ?')
@@ -53,6 +61,9 @@ def find_findings(conn, run_id=None, status=None, decision=None, limit=100, offs
     if decision is not None:
         where.append('latest_decision = ?')
         params.append(decision)
+    if reason is not None:
+        where.append('EXISTS (SELECT 1 FROM json_each(reasons_json) WHERE value = ?)')
+        params.append(REASONS[reason])
     clause = (' WHERE ' + ' AND '.join(where)) if where else ''
     total = conn.execute(f'SELECT COUNT(*) FROM ({_FINDINGS}{clause})', params).fetchone()[0]
     rows = conn.execute(f'{_FINDINGS}{clause} ORDER BY id LIMIT ? OFFSET ?',
@@ -73,6 +84,7 @@ def _counts(conn, run_id=None):
     return dict(
         findings=len(rows), undecided=len(rows) - decided, decided=decided,
         findings_by_reason=dict(sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))),
+        findings_by_reason_code={code: reasons.get(d, 0) for code, d in REASONS.items()},
         findings_by_latest_decision={d: latest.get(d, 0) for d in DECISIONS},
     )
 
@@ -81,7 +93,8 @@ def _run(conn, row, detail=False):
     counts = _counts(conn, row['id'])
     run = dict(row) | {k: counts[k] for k in ('findings', 'undecided', 'decided')}
     if detail:
-        run |= {k: counts[k] for k in ('findings_by_reason', 'findings_by_latest_decision')}
+        run |= {k: counts[k] for k in ('findings_by_reason', 'findings_by_reason_code',
+                                       'findings_by_latest_decision')}
     return run
 
 

@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from iaagp_api import main as api  # noqa: E402
 from test_reviewer import (  # noqa: E402
-    ALL_TRIGGERS, EDITS, LEGACY_TRIGGERS, WHY_ESCALATE, file_state, make_pre_change_db,
-    make_readonly, snapshot, triggers,
+    ALL_TRIGGERS, EDITS, LEGACY_TRIGGERS, MISSING, WHY_ESCALATE, file_state, make_pre_change_db,
+    make_readonly, save_short_row_run, snapshot, triggers,
 )
 
 ASOF = "2026-12-10"
@@ -74,6 +74,8 @@ def test_empty_database_reads_are_empty_and_create_no_file(client, db):
     assert summary == {
         "runs": 0, "grants_reviewed": 0, "findings": 0, "undecided": 0, "decided": 0,
         "decisions_recorded": 0, "findings_by_reason": {},
+        "findings_by_reason_code": {"unknown_owner": 0, "owner_not_active": 0,
+                                    "admin_outside_it": 0, "expired_grant": 0},
         "findings_by_latest_decision": {"Recommend revocation": 0, "Accept exception": 0, "Escalate": 0},
         "latest_run": None}
     assert client.get("/api/runs").json() == []
@@ -279,9 +281,31 @@ def test_finding_detail_preserves_original_evidence(client):
     assert client.get(f"/api/findings/{items[1]['id']}").json()["evidence"]["owner"] is None
 
 
-def test_short_grant_row_is_displayed_not_crashed(client):
-    r = upload(client, grants=b"id,access,expires\nE001,admin,\nX100\n")
-    assert r.status_code == 201
+def test_short_grant_row_is_refused_like_the_cli(client, db, tmp_path):
+    short = b"id,access,expires\nE001,admin,\nX100\n"
+    body = error(upload(client, grants=short), 422, "invalid_input")
+    assert body["problems"] == [f"upload:grants.csv {MISSING.format(n=3, f=f)}"
+                                for f in ("access", "expires")]
+    assert not db.exists()
+    # The CLI reports the same problems for the same bytes, labelled with its path.
+    path = tmp_path / "grants.csv"
+    path.write_bytes(short)
+    r = cli(tmp_path / "cli.db", "import", "data/staff.csv", path, "--as-of", ASOF)
+    assert r.returncode == 2
+    assert [line.strip().replace(str(path), "upload:grants.csv")
+            for line in r.stderr.splitlines()[1:]] == body["problems"]
+
+
+def test_short_staff_row_is_refused_and_existing_database_unchanged(client, db):
+    import_sample(client)
+    before = file_state(db)
+    body = error(upload(client, staff=b"id,status,role\nE001,active\n"), 422, "invalid_input")
+    assert body["problems"] == [f"upload:staff.csv {MISSING.format(n=2, f='role')}"]
+    assert file_state(db) == before
+
+
+def test_stored_short_grant_row_from_older_imports_still_displays(client, db):
+    save_short_row_run(db)
     [f] = client.get("/api/findings").json()["items"]
     assert (f["account"], f["access"], f["reasons"]) == ("X100", "", ["Unknown owner"])
     detail = client.get(f"/api/findings/{f['id']}").json()
@@ -512,3 +536,120 @@ def test_cli_refuses_the_same_wrong_account_as_the_api(client, db):
     error(client.post("/api/findings/1/decisions", json=GOOD | {"account": "E003"}),
           409, "account_mismatch")
     assert file_state(db) == before
+
+
+# --- stable reason codes (Phase 2.5) ------------------------------------------------
+
+CODES = {"Unknown owner": "unknown_owner", "Owner not confirmed active": "owner_not_active",
+         "Admin outside approved IT role": "admin_outside_it", "Expired grant": "expired_grant"}
+
+
+def test_findings_carry_reason_codes_beside_descriptions(client):
+    import_sample(client)
+    for f in client.get("/api/findings").json()["items"]:
+        assert f["reason_codes"] == [CODES[d] for d in f["reasons"]]
+        detail = client.get(f"/api/findings/{f['id']}").json()
+        assert (detail["reasons"], detail["reason_codes"]) == (f["reasons"], f["reason_codes"])
+    s = client.get("/api/summary").json()
+    assert s["findings_by_reason_code"] == {
+        "unknown_owner": 1, "owner_not_active": 1, "admin_outside_it": 1, "expired_grant": 1}
+    assert client.get("/api/runs/1").json()["findings_by_reason_code"] == s["findings_by_reason_code"]
+
+
+def test_meta_lists_reason_codes_decisions_and_page_size(client):
+    meta = client.get("/api/meta").json()
+    assert meta["finding_reasons"] == [{"code": c, "description": d} for d, c in CODES.items()]
+    assert meta["decisions"] == ["Recommend revocation", "Accept exception", "Escalate"]
+    assert meta["finding_statuses"] == ["undecided", "decided"]
+    assert meta["max_page_size"] == 500
+    assert "Self-reported" in meta["reviewer_identity"]
+
+
+def test_filter_by_reason_code(client):
+    staff = b"id,status,role\nE010,left,Sales\nE011,active,IT\n"
+    grants = b"id,access,expires\nE010,admin,2026-01-01\nE011,read,2026-01-01\nE012,read,\n"
+    assert upload(client, staff, grants).status_code == 201
+
+    def accounts(**params):
+        return [f["account"] for f in client.get("/api/findings", params=params).json()["items"]]
+
+    assert accounts(reason="expired_grant") == ["E010", "E011"]  # E010 has three reasons
+    assert accounts(reason="admin_outside_it") == ["E010"]
+    assert accounts(reason="unknown_owner") == ["E012"]
+    assert accounts(reason="expired_grant", status="undecided") == ["E010", "E011"]
+    body = error(client.get("/api/findings", params={"reason": "Expired grant"}), 422, "invalid_request")
+    assert body["problems"][0].startswith("query.reason: Input should be 'unknown_owner'")
+
+
+def test_legacy_database_gets_reason_codes_without_changes(client, db):
+    make_pre_change_db(db)
+    before = file_state(db)
+    items = client.get("/api/findings").json()["items"]
+    assert [f["reason_codes"] for f in items] == [
+        ["admin_outside_it"], ["owner_not_active"], ["expired_grant"], ["unknown_owner"]]
+    assert client.get("/api/findings", params={"reason": "expired_grant"}).json()["total"] == 1
+    assert file_state(db) == before
+
+
+def test_cli_output_is_unchanged_by_reason_codes(client, db):
+    import_sample(client)
+    listed = cli(db, "list").stdout
+    assert "Admin outside approved IT role" in listed and "admin_outside_it" not in listed
+    shown = cli(db, "show", 1).stdout
+    assert "  - Admin outside approved IT role" in shown.splitlines()
+
+
+# --- database files and unexpected errors (Phase 2.5) -------------------------------
+
+def test_non_sqlite_file_message_names_the_setting(client, db):
+    db.write_bytes(STAFF_CSV)
+    body = error(client.get("/api/summary"), 500, "database_error")
+    assert body["message"] == (
+        "api.db is not a usable IAAGP database (SQLite says: file is not a database). "
+        "Check the IAAGP_DB setting: it should be a file created by an import. Nothing was changed.")
+
+
+def test_unexpected_errors_use_the_error_shape(db, monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("secret detail")
+    monkeypatch.setattr(api.queries, "summary", boom)
+    client = TestClient(api.create_app(db), raise_server_exceptions=False)
+    body = error(client.get("/api/summary"), 500, "internal_error")
+    assert "secret" not in body["message"]
+
+
+# --- OpenAPI contract for the frontend (Phase 2.5) ----------------------------------
+
+def test_committed_openapi_schema_is_current():
+    from iaagp_api import openapi
+    assert openapi.OUTPUT.read_text(encoding="utf-8") == openapi.render(), (
+        "docs/openapi.json is out of date: run python -m iaagp_api.openapi")
+    assert not (ROOT / "openapi-export.db").exists()
+
+
+def test_operation_ids_are_the_handler_names(client):
+    spec = client.get("/openapi.json").json()
+    ids = {(m.upper(), p): op["operationId"] for p, ops in spec["paths"].items() for m, op in ops.items()}
+    assert ids == {
+        ("GET", "/api/health"): "health", ("GET", "/api/meta"): "meta",
+        ("GET", "/api/summary"): "summary", ("GET", "/api/runs"): "list_runs",
+        ("POST", "/api/runs"): "import_upload", ("GET", "/api/runs/{run_id}"): "get_run",
+        ("GET", "/api/datasets"): "list_datasets",
+        ("POST", "/api/datasets/{name}/import"): "import_dataset",
+        ("GET", "/api/findings"): "list_findings",
+        ("GET", "/api/findings/{finding_id}"): "show_finding",
+        ("GET", "/api/findings/{finding_id}/decisions"): "decision_history",
+        ("POST", "/api/findings/{finding_id}/decisions"): "decide"}
+
+
+def test_schema_documents_reason_codes_and_every_error_code(client):
+    spec = client.get("/openapi.json").json()
+    schemas = spec["components"]["schemas"]
+    assert schemas["Reason"]["properties"]["code"]["enum"] == list(CODES.values())
+    assert set(schemas["ReasonCounts"]["required"]) == set(CODES.values())
+    documented = set(schemas["ErrorDetail"]["properties"]["code"]["enum"])
+    source = (ROOT / "iaagp_api/main.py").read_text()
+    used = set(re.findall(r"(?:ApiError|_error)\(\s*\d+,\s*'(\w+)'", source))
+    used |= {"not_found", "http_error"}  # chosen by status in the HTTP error handler
+    assert used <= documented, used - documented
+    assert "HTTPValidationError" not in schemas  # 422s use the shared error shape

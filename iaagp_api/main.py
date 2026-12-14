@@ -27,9 +27,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:  # review.py and reviewer.py live at the repo root
     sys.path.insert(0, str(ROOT))
 
-from review import GRANT_FIELDS, STAFF_FIELDS, InputError, read_rows, review  # noqa: E402
+from review import GRANT_FIELDS, REASONS, STAFF_FIELDS, InputError, read_rows, review  # noqa: E402
 from reviewer import (  # noqa: E402
-    DECISIONS, SCHEMA_STATEMENTS, AccountMismatch, connect, connect_readonly,
+    DECISIONS, SCHEMA_STATEMENTS, AccountMismatch, connect, connect_readonly, database_problem,
     get_finding, is_readonly_error, record_decision, review_date, save_run,
 )
 
@@ -40,6 +40,7 @@ VERSION = '0.2.0'
 DEFAULT_DB = ROOT / 'iaagp-demo.db'
 CLI_DB = ROOT / 'iaagp.db'
 MAX_UPLOAD_BYTES = 1_000_000
+MAX_PAGE_SIZE = 500
 NO_ACCESS_CHANGE = ('Recorded only. IAAGP does not change access: any change must be made '
                     'separately by an authorised person in the system that owns the access.')
 NOTICE = ('Fictional data only. Findings are recommendations for human review. '
@@ -185,7 +186,7 @@ def finding_detail(f):
         id=f['id'], run_id=f['run_id'], record=f['record'],
         account=queries.field_text(grant.get('id')), access=queries.field_text(grant.get('access')),
         review_date=f['review_date'], staff_file=f['staff_file'], grants_file=f['grants_file'],
-        imported_at_utc=f['imported_at_utc'], reasons=f['reasons'],
+        imported_at_utc=f['imported_at_utc'], **queries.reason_fields(f['reasons']),
         evidence=dict(grant=grant, owner=f['owner']),
         latest_decision=f['decisions'][-1]['decision'] if f['decisions'] else None,
         decisions=_decisions(f['decisions']),
@@ -194,13 +195,19 @@ def finding_detail(f):
 
 # --- application -------------------------------------------------------------
 
-ERRORS = {s: {'model': schemas.ErrorResponse} for s in (404, 409, 413, 422, 503)}
+def errors(*statuses):
+    """OpenAPI entries for the error statuses a route can return. All use the
+    shared error shape. 500 (database_error, internal_error) is added to every route."""
+    return {s: {'model': schemas.ErrorResponse} for s in statuses}
 
 
 def create_app(db_path=None):
     db = resolve_db(db_path)
     app = FastAPI(
-        title=NAME, version=VERSION,
+        title=NAME, version=VERSION, responses=errors(500),
+        # operationId = the function name (list_findings, decide, ...), which
+        # gives readable names in generated TypeScript clients.
+        generate_unique_id_function=lambda route: route.name,
         description=('Local API for reviewing **fictional** access grants. Findings are '
                      'recommendations for human review. Decisions are recorded with a '
                      '**self-reported** reviewer name; IAAGP never changes access permissions.'),
@@ -229,7 +236,14 @@ def create_app(db_path=None):
         if isinstance(e, sqlite3.OperationalError) and is_readonly_error(e):
             return _error(503, 'database_read_only',
                           'The database is read-only. Nothing saved.')
-        return _error(500, 'database_error', f'Database error: {e}. Nothing saved.')
+        problem = database_problem(e, db.name, 'IAAGP_DB setting')
+        return _error(500, 'database_error', problem or f'Database error: {e}. Nothing saved.')
+
+    @app.exception_handler(Exception)
+    async def internal_error(_request: Request, _e: Exception):
+        # Anything unexpected still gets the documented shape. Details stay in
+        # the server log, not in the response.
+        return _error(500, 'internal_error', 'Unexpected server error. Nothing saved.')
 
     # --- information ---
 
@@ -241,6 +255,8 @@ def create_app(db_path=None):
     def meta():
         return dict(name=NAME, version=VERSION, decisions=list(DECISIONS),
                     finding_statuses=list(queries.FINDING_STATUSES),
+                    finding_reasons=[dict(code=c, description=d) for c, d in REASONS.items()],
+                    max_page_size=MAX_PAGE_SIZE,
                     reviewer_identity='Self-reported. There is no login, so a reviewer name is a label, not proof of identity.',
                     notice=NOTICE)
 
@@ -256,7 +272,7 @@ def create_app(db_path=None):
         with reading(db) as conn:
             return queries.list_runs(conn)
 
-    @app.get('/api/runs/{run_id}', response_model=schemas.RunDetail, tags=['runs'], responses=ERRORS)
+    @app.get('/api/runs/{run_id}', response_model=schemas.RunDetail, tags=['runs'], responses=errors(404, 422))
     def get_run(run_id: int):
         with reading(db) as conn:
             try:
@@ -264,8 +280,8 @@ def create_app(db_path=None):
             except LookupError as e:
                 raise ApiError(404, 'run_not_found', str(e)) from None
 
-    @app.post('/api/runs', response_model=schemas.ImportResult, status_code=201, tags=['runs'],
-              responses=ERRORS, summary='Import uploaded staff and grants CSV files as a new run')
+    @app.post('/api/runs', response_model=schemas.ImportResult, status_code=201, tags=['runs'], responses=errors(413, 422, 503),
+              summary='Import uploaded staff and grants CSV files as a new run')
     def import_upload(staff_file: UploadFile = File(...), grants_file: UploadFile = File(...),
                       as_of: Optional[str] = Form(None)):
         asof = parse_as_of(as_of)
@@ -286,7 +302,7 @@ def create_app(db_path=None):
                 for n, (d, s, g) in DATASETS.items()]
 
     @app.post('/api/datasets/{name}/import', response_model=schemas.ImportResult, status_code=201,
-              tags=['runs'], responses=ERRORS, summary='Import a built-in fictional dataset as a new run')
+              tags=['runs'], responses=errors(404, 422, 503), summary='Import a built-in fictional dataset as a new run')
     def import_dataset(name: str, body: Optional[schemas.DatasetImportIn] = None):
         if name not in DATASETS:
             raise ApiError(404, 'dataset_not_found',
@@ -299,18 +315,20 @@ def create_app(db_path=None):
 
     # --- findings and decisions ---
 
-    @app.get('/api/findings', response_model=schemas.FindingPage, tags=['findings'], responses=ERRORS)
+    @app.get('/api/findings', response_model=schemas.FindingPage, tags=['findings'], responses=errors(422))
     def list_findings(
         run_id: Optional[int] = Query(None, description='Only findings from this run.'),
         status: Optional[Literal['undecided', 'decided']] = Query(
             None, description='Whether the finding has any decision yet.'),
         decision: Optional[Literal[DECISIONS]] = Query(  # type: ignore[valid-type]
             None, description='Only findings whose latest decision is this.'),
-        limit: int = Query(100, ge=1, le=500),
+        reason: Optional[schemas.ReasonCode] = Query(  # type: ignore[valid-type]
+            None, description='Only findings that include this reason. ' + schemas.REASON_CODE_HELP),
+        limit: int = Query(100, ge=1, le=MAX_PAGE_SIZE),
         offset: int = Query(0, ge=0),
     ):
         with reading(db) as conn:
-            total, items = queries.find_findings(conn, run_id, status, decision, limit, offset)
+            total, items = queries.find_findings(conn, run_id, status, decision, reason, limit, offset)
         return dict(total=total, limit=limit, offset=offset, items=items)
 
     def _finding(conn, finding_id):
@@ -320,20 +338,20 @@ def create_app(db_path=None):
             raise ApiError(404, 'finding_not_found', str(e)) from None
 
     @app.get('/api/findings/{finding_id}', response_model=schemas.FindingDetail,
-             tags=['findings'], responses=ERRORS)
+             tags=['findings'], responses=errors(404, 422))
     def show_finding(finding_id: int):
         with reading(db) as conn:
             return finding_detail(_finding(conn, finding_id))
 
     @app.get('/api/findings/{finding_id}/decisions', response_model=schemas.DecisionHistory,
-             tags=['findings'], responses=ERRORS, summary='Decision history, oldest first')
+             tags=['findings'], responses=errors(404, 422), summary='Decision history, oldest first')
     def decision_history(finding_id: int):
         with reading(db) as conn:
             f = finding_detail(_finding(conn, finding_id))
         return dict(finding_id=finding_id, account=f['account'], decisions=f['decisions'])
 
     @app.post('/api/findings/{finding_id}/decisions', response_model=schemas.DecisionRecorded,
-              status_code=201, tags=['findings'], responses=ERRORS,
+              status_code=201, tags=['findings'], responses=errors(404, 409, 422, 503),
               summary='Append a decision (validated by the same code as the CLI)')
     def decide(finding_id: int, body: schemas.DecisionIn):
         if not db.is_file():  # connect() would otherwise create an empty database

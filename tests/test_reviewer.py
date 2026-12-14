@@ -132,15 +132,39 @@ def test_cli_missing_database_fails_without_creating_it(tmp_path, args):
 
 # --- display ---------------------------------------------------------------
 
-def test_cli_list_and_show_handle_short_grant_row(db, tmp_path):
-    # From the f7559f4 review: a grant row with only an id is valid input, and
-    # csv.DictReader stores its missing fields as None.
+MISSING = ("record {n}, field '{f}': missing, the record has fewer columns than the header"
+           " (give an empty value, e.g. a trailing comma, if there is none)")
+
+
+def test_cli_refuses_short_grant_row_and_creates_no_database(db, tmp_path):
+    # Since Phase 2.5 a record with fewer columns than the header is invalid.
+    # An explicitly empty optional field (E001's trailing comma) stays valid.
     short = tmp_path / "short_grants.csv"
     short.write_text("id,access,expires\nE001,admin,\nX100\n")
     imported = cli(db, "import", STAFF, short, "--as-of", "2026-12-10")
-    assert imported.returncode == 0, imported.stderr
-    assert imported.stdout.strip() == "Saved run 1 (review date 2026-12-10): 2 grants reviewed, 1 findings."
+    assert imported.returncode == 2
+    assert imported.stdout == ""
+    assert imported.stderr.splitlines() == [
+        "Input error - nothing saved:",
+        f"  {short} " + MISSING.format(n=3, f="access"),
+        f"  {short} " + MISSING.format(n=3, f="expires")]
+    assert not db.exists()
 
+
+def save_short_row_run(db):
+    """A run holding a short grant row, as imports before Phase 2.5 stored it
+    (missing fields as null). Such databases must still display."""
+    conn = connect(db)
+    reviewer.save_run(conn, "staff.csv", "short_grants.csv", ASOF, [
+        dict(row=2, grant={"id": "E001", "access": "admin", "expires": ""},
+             owner={"id": "E001", "status": "active", "role": "IT"}, review=[]),
+        dict(row=3, grant={"id": "X100", "access": None, "expires": None}, owner=None,
+             review=["Unknown owner"])])
+    conn.close()
+
+
+def test_cli_list_and_show_handle_stored_short_grant_row(db):
+    save_short_row_run(db)
     listed = cli(db, "list")
     assert listed.returncode == 0, listed.stderr
     [row] = listed.stdout.splitlines()[1:]
@@ -590,3 +614,65 @@ def test_unrelated_sqlite_error_keeps_its_real_cause(db):
     assert proc.returncode == 1
     assert "sqlite3.OperationalError: database is locked" in proc.stderr
     assert "read-only" not in proc.stderr
+
+
+# --- unusable database files (Phase 2.5) ----------------------------------------
+
+def not_sqlite(path):
+    path.write_text("id,status,role\nE001,active,IT\n")
+
+
+def zero_bytes(path):
+    path.write_bytes(b"")
+
+
+def foreign_sqlite(path):
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE notes (x)")
+    conn.commit()
+    conn.close()
+
+
+NOT_A_DATABASE = ("Error: {db} is not a usable IAAGP database (SQLite says: file is not a database). "
+                  "Check the --db path: it should be a file created by an import. Nothing was changed.")
+NO_TABLES = ("Error: {db} is a SQLite file but not an IAAGP database (it has no review tables). "
+             "Check the --db path, or run an import first. Nothing was changed.")
+DECIDE = ["decide", 1, "--account", "E002", "--decision", "Escalate",
+          "--reviewer", "Reviewer (demo)", "--rationale", WHY_ESCALATE]
+
+
+@pytest.mark.parametrize("args", [["list"], ["show", 1], DECIDE,
+                                  ["import", STAFF, GRANTS, "--as-of", "2026-12-10"]],
+                         ids=["list", "show", "decide", "import"])
+def test_cli_non_sqlite_database_is_a_clear_error_and_unchanged(db, args):
+    not_sqlite(db)
+    before = file_state(db)
+    r = cli(db, *args)
+    assert (r.returncode, r.stdout) == (1, "")
+    assert r.stderr.strip() == NOT_A_DATABASE.format(db=db)
+    assert "Traceback" not in r.stderr
+    assert file_state(db) == before
+
+
+@pytest.mark.parametrize("make", [zero_bytes, foreign_sqlite], ids=["zero-byte", "other-sqlite"])
+@pytest.mark.parametrize("args", [["list"], ["show", 1]], ids=["list", "show"])
+def test_cli_reading_a_database_without_review_tables_is_a_clear_error(db, make, args):
+    make(db)
+    before = file_state(db)
+    r = cli(db, *args)
+    assert (r.returncode, r.stdout) == (1, "")  # no stray list header
+    assert r.stderr.strip() == NO_TABLES.format(db=db)
+    assert file_state(db) == before
+
+
+@pytest.mark.parametrize("make", [zero_bytes, foreign_sqlite], ids=["zero-byte", "other-sqlite"])
+def test_cli_decide_without_review_tables_rolls_back(db, make):
+    make(db)
+    before = file_state(db)
+    r = cli(db, *DECIDE)
+    assert (r.returncode, r.stderr.strip()) == (1, "Error: No finding with ID 1")
+    assert file_state(db)[0] == before[0]  # the schema setup was rolled back
+
+
+def test_database_problem_keeps_unrelated_errors():
+    assert reviewer.database_problem(sqlite3.OperationalError("database is locked"), "x.db") is None

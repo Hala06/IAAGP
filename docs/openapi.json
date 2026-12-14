@@ -1,0 +1,1658 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "IAAGP - Identity and Access Audit & Governance Platform",
+    "description": "Local API for reviewing **fictional** access grants. Findings are recommendations for human review. Decisions are recorded with a **self-reported** reviewer name; IAAGP never changes access permissions.",
+    "version": "0.2.0"
+  },
+  "paths": {
+    "/api/health": {
+      "get": {
+        "tags": [
+          "info"
+        ],
+        "summary": "Health",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/meta": {
+      "get": {
+        "tags": [
+          "info"
+        ],
+        "summary": "Meta",
+        "operationId": "meta",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Meta"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/summary": {
+      "get": {
+        "tags": [
+          "dashboard"
+        ],
+        "summary": "Summary",
+        "operationId": "summary",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Summary"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "List Runs",
+        "operationId": "list_runs",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Run"
+                  },
+                  "type": "array",
+                  "title": "Response List Runs"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Import uploaded staff and grants CSV files as a new run",
+        "operationId": "import_upload",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_import_upload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportResult"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Get Run",
+        "operationId": "get_run",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunDetail"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        }
+      }
+    },
+    "/api/datasets": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "List Datasets",
+        "operationId": "list_datasets",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Dataset"
+                  },
+                  "type": "array",
+                  "title": "Response List Datasets"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/datasets/{name}/import": {
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Import a built-in fictional dataset as a new run",
+        "operationId": "import_dataset",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DatasetImportIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportResult"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/findings": {
+      "get": {
+        "tags": [
+          "findings"
+        ],
+        "summary": "List Findings",
+        "operationId": "list_findings",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only findings from this run.",
+              "title": "Run Id"
+            },
+            "description": "Only findings from this run."
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "undecided",
+                    "decided"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether the finding has any decision yet.",
+              "title": "Status"
+            },
+            "description": "Whether the finding has any decision yet."
+          },
+          {
+            "name": "decision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "Recommend revocation",
+                    "Accept exception",
+                    "Escalate"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only findings whose latest decision is this.",
+              "title": "Decision"
+            },
+            "description": "Only findings whose latest decision is this."
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "unknown_owner",
+                    "owner_not_active",
+                    "admin_outside_it",
+                    "expired_grant"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only findings that include this reason. Stable reason code: `unknown_owner` = Unknown owner; `owner_not_active` = Owner not confirmed active; `admin_outside_it` = Admin outside approved IT role; `expired_grant` = Expired grant.",
+              "title": "Reason"
+            },
+            "description": "Only findings that include this reason. Stable reason code: `unknown_owner` = Unknown owner; `owner_not_active` = Owner not confirmed active; `admin_outside_it` = Admin outside approved IT role; `expired_grant` = Expired grant."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingPage"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        }
+      }
+    },
+    "/api/findings/{finding_id}": {
+      "get": {
+        "tags": [
+          "findings"
+        ],
+        "summary": "Show Finding",
+        "operationId": "show_finding",
+        "parameters": [
+          {
+            "name": "finding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Finding Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingDetail"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        }
+      }
+    },
+    "/api/findings/{finding_id}/decisions": {
+      "get": {
+        "tags": [
+          "findings"
+        ],
+        "summary": "Decision history, oldest first",
+        "operationId": "decision_history",
+        "parameters": [
+          {
+            "name": "finding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Finding Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionHistory"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "findings"
+        ],
+        "summary": "Append a decision (validated by the same code as the CLI)",
+        "operationId": "decide",
+        "parameters": [
+          {
+            "name": "finding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Finding Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionRecorded"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Body_import_upload": {
+        "properties": {
+          "staff_file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "Staff File"
+          },
+          "grants_file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "Grants File"
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          }
+        },
+        "type": "object",
+        "required": [
+          "staff_file",
+          "grants_file"
+        ],
+        "title": "Body_import_upload"
+      },
+      "Dataset": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "staff_file": {
+            "type": "string",
+            "title": "Staff File"
+          },
+          "grants_file": {
+            "type": "string",
+            "title": "Grants File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "staff_file",
+          "grants_file"
+        ],
+        "title": "Dataset"
+      },
+      "DatasetImportIn": {
+        "properties": {
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of",
+            "description": "Review date as YYYY-MM-DD. Default: today's local date."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "DatasetImportIn"
+      },
+      "Decision": {
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "title": "Sequence",
+            "description": "Position in the history, oldest first."
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "Recommend revocation",
+              "Accept exception",
+              "Escalate"
+            ],
+            "title": "Decision"
+          },
+          "reviewer_self_reported": {
+            "type": "string",
+            "title": "Reviewer Self Reported"
+          },
+          "reviewer_verified": {
+            "type": "boolean",
+            "title": "Reviewer Verified",
+            "description": "Always false: there is no login.",
+            "default": false
+          },
+          "rationale": {
+            "type": "string",
+            "title": "Rationale"
+          },
+          "decided_at_utc": {
+            "type": "string",
+            "title": "Decided At Utc"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sequence",
+          "decision",
+          "reviewer_self_reported",
+          "rationale",
+          "decided_at_utc"
+        ],
+        "title": "Decision"
+      },
+      "DecisionHistory": {
+        "properties": {
+          "finding_id": {
+            "type": "integer",
+            "title": "Finding Id"
+          },
+          "account": {
+            "type": "string",
+            "title": "Account"
+          },
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/Decision"
+            },
+            "type": "array",
+            "title": "Decisions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "finding_id",
+          "account",
+          "decisions"
+        ],
+        "title": "DecisionHistory"
+      },
+      "DecisionIn": {
+        "properties": {
+          "account": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Account",
+            "description": "Must match the finding's grant account ID."
+          },
+          "decision": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Decision",
+            "description": "One of: Recommend revocation, Accept exception, Escalate. Matched case-insensitively and stored in this form."
+          },
+          "reviewer": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Reviewer",
+            "description": "Self-reported name. Not verified."
+          },
+          "rationale": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Rationale"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "account",
+          "decision",
+          "reviewer",
+          "rationale"
+        ],
+        "title": "DecisionIn",
+        "description": "Checked by the same function the CLI uses (reviewer.record_decision)."
+      },
+      "DecisionRecorded": {
+        "properties": {
+          "finding_id": {
+            "type": "integer",
+            "title": "Finding Id"
+          },
+          "account": {
+            "type": "string",
+            "title": "Account"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/Decision"
+          },
+          "history_length": {
+            "type": "integer",
+            "title": "History Length"
+          },
+          "notice": {
+            "type": "string",
+            "title": "Notice"
+          }
+        },
+        "type": "object",
+        "required": [
+          "finding_id",
+          "account",
+          "decision",
+          "history_length",
+          "notice"
+        ],
+        "title": "DecisionRecorded"
+      },
+      "ErrorDetail": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "invalid_request",
+              "invalid_input",
+              "invalid_csv",
+              "invalid_encoding",
+              "invalid_as_of",
+              "invalid_decision",
+              "account_mismatch",
+              "file_too_large",
+              "run_not_found",
+              "finding_not_found",
+              "dataset_not_found",
+              "not_found",
+              "http_error",
+              "database_read_only",
+              "database_error",
+              "internal_error"
+            ],
+            "title": "Code",
+            "description": "Stable error code for programs. The message is for people."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "problems": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Problems",
+            "description": "One entry per input problem, or empty.",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ErrorDetail"
+      },
+      "ErrorResponse": {
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "title": "ErrorResponse"
+      },
+      "Evidence": {
+        "properties": {
+          "grant": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Grant",
+            "description": "Original grant row as imported, untrimmed."
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner",
+            "description": "Original staff row as imported, or null for an unknown owner."
+          }
+        },
+        "type": "object",
+        "required": [
+          "grant",
+          "owner"
+        ],
+        "title": "Evidence"
+      },
+      "Finding": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "run_id": {
+            "type": "integer",
+            "title": "Run Id"
+          },
+          "record": {
+            "type": "integer",
+            "title": "Record",
+            "description": "CSV record number in the grants file (header is record 1)."
+          },
+          "account": {
+            "type": "string",
+            "title": "Account"
+          },
+          "access": {
+            "type": "string",
+            "title": "Access"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons",
+            "description": "Human-readable descriptions, as stored."
+          },
+          "reason_codes": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "unknown_owner",
+                    "owner_not_active",
+                    "admin_outside_it",
+                    "expired_grant"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Reason Codes",
+            "description": "Stable codes in the same order as `reasons` (null only for a description this version does not recognise). Stable reason code: `unknown_owner` = Unknown owner; `owner_not_active` = Owner not confirmed active; `admin_outside_it` = Admin outside approved IT role; `expired_grant` = Expired grant."
+          },
+          "latest_decision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "Recommend revocation",
+                  "Accept exception",
+                  "Escalate"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Decision"
+          },
+          "decision_count": {
+            "type": "integer",
+            "title": "Decision Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "run_id",
+          "record",
+          "account",
+          "access",
+          "reasons",
+          "reason_codes",
+          "latest_decision",
+          "decision_count"
+        ],
+        "title": "Finding"
+      },
+      "FindingDetail": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "run_id": {
+            "type": "integer",
+            "title": "Run Id"
+          },
+          "record": {
+            "type": "integer",
+            "title": "Record"
+          },
+          "account": {
+            "type": "string",
+            "title": "Account"
+          },
+          "access": {
+            "type": "string",
+            "title": "Access"
+          },
+          "review_date": {
+            "type": "string",
+            "title": "Review Date"
+          },
+          "staff_file": {
+            "type": "string",
+            "title": "Staff File"
+          },
+          "grants_file": {
+            "type": "string",
+            "title": "Grants File"
+          },
+          "imported_at_utc": {
+            "type": "string",
+            "title": "Imported At Utc"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons"
+          },
+          "reason_codes": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "unknown_owner",
+                    "owner_not_active",
+                    "admin_outside_it",
+                    "expired_grant"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Reason Codes"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/Evidence"
+          },
+          "latest_decision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "Recommend revocation",
+                  "Accept exception",
+                  "Escalate"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Decision"
+          },
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/Decision"
+            },
+            "type": "array",
+            "title": "Decisions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "run_id",
+          "record",
+          "account",
+          "access",
+          "review_date",
+          "staff_file",
+          "grants_file",
+          "imported_at_utc",
+          "reasons",
+          "reason_codes",
+          "evidence",
+          "latest_decision",
+          "decisions"
+        ],
+        "title": "FindingDetail"
+      },
+      "FindingPage": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "limit",
+          "offset",
+          "items"
+        ],
+        "title": "FindingPage"
+      },
+      "Health": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "database": {
+            "type": "string",
+            "title": "Database"
+          },
+          "database_exists": {
+            "type": "boolean",
+            "title": "Database Exists"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "database",
+          "database_exists"
+        ],
+        "title": "Health"
+      },
+      "ImportResult": {
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/RunDetail"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run",
+          "message"
+        ],
+        "title": "ImportResult"
+      },
+      "Meta": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "decisions": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "Recommend revocation",
+                "Accept exception",
+                "Escalate"
+              ]
+            },
+            "type": "array",
+            "title": "Decisions"
+          },
+          "finding_statuses": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "undecided",
+                "decided"
+              ]
+            },
+            "type": "array",
+            "title": "Finding Statuses"
+          },
+          "finding_reasons": {
+            "items": {
+              "$ref": "#/components/schemas/Reason"
+            },
+            "type": "array",
+            "title": "Finding Reasons"
+          },
+          "max_page_size": {
+            "type": "integer",
+            "title": "Max Page Size"
+          },
+          "reviewer_identity": {
+            "type": "string",
+            "title": "Reviewer Identity"
+          },
+          "notice": {
+            "type": "string",
+            "title": "Notice"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "version",
+          "decisions",
+          "finding_statuses",
+          "finding_reasons",
+          "max_page_size",
+          "reviewer_identity",
+          "notice"
+        ],
+        "title": "Meta"
+      },
+      "Reason": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "unknown_owner",
+              "owner_not_active",
+              "admin_outside_it",
+              "expired_grant"
+            ],
+            "title": "Code",
+            "description": "Stable reason code: `unknown_owner` = Unknown owner; `owner_not_active` = Owner not confirmed active; `admin_outside_it` = Admin outside approved IT role; `expired_grant` = Expired grant."
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "description": "Human-readable text, as shown by the CLI and stored."
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "description"
+        ],
+        "title": "Reason"
+      },
+      "ReasonCounts": {
+        "properties": {
+          "unknown_owner": {
+            "type": "integer",
+            "title": "Unknown Owner"
+          },
+          "owner_not_active": {
+            "type": "integer",
+            "title": "Owner Not Active"
+          },
+          "admin_outside_it": {
+            "type": "integer",
+            "title": "Admin Outside It"
+          },
+          "expired_grant": {
+            "type": "integer",
+            "title": "Expired Grant"
+          }
+        },
+        "type": "object",
+        "required": [
+          "unknown_owner",
+          "owner_not_active",
+          "admin_outside_it",
+          "expired_grant"
+        ],
+        "title": "ReasonCounts",
+        "description": "Findings per reason code. Every code is always present."
+      },
+      "Run": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "review_date": {
+            "type": "string",
+            "title": "Review Date"
+          },
+          "staff_file": {
+            "type": "string",
+            "title": "Staff File"
+          },
+          "grants_file": {
+            "type": "string",
+            "title": "Grants File"
+          },
+          "grants_reviewed": {
+            "type": "integer",
+            "title": "Grants Reviewed"
+          },
+          "imported_at_utc": {
+            "type": "string",
+            "title": "Imported At Utc"
+          },
+          "findings": {
+            "type": "integer",
+            "title": "Findings"
+          },
+          "undecided": {
+            "type": "integer",
+            "title": "Undecided"
+          },
+          "decided": {
+            "type": "integer",
+            "title": "Decided"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "review_date",
+          "staff_file",
+          "grants_file",
+          "grants_reviewed",
+          "imported_at_utc",
+          "findings",
+          "undecided",
+          "decided"
+        ],
+        "title": "Run"
+      },
+      "RunDetail": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "review_date": {
+            "type": "string",
+            "title": "Review Date"
+          },
+          "staff_file": {
+            "type": "string",
+            "title": "Staff File"
+          },
+          "grants_file": {
+            "type": "string",
+            "title": "Grants File"
+          },
+          "grants_reviewed": {
+            "type": "integer",
+            "title": "Grants Reviewed"
+          },
+          "imported_at_utc": {
+            "type": "string",
+            "title": "Imported At Utc"
+          },
+          "findings": {
+            "type": "integer",
+            "title": "Findings"
+          },
+          "undecided": {
+            "type": "integer",
+            "title": "Undecided"
+          },
+          "decided": {
+            "type": "integer",
+            "title": "Decided"
+          },
+          "findings_by_reason": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Findings By Reason",
+            "description": "Keyed by description. Prefer findings_by_reason_code."
+          },
+          "findings_by_reason_code": {
+            "$ref": "#/components/schemas/ReasonCounts"
+          },
+          "findings_by_latest_decision": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Findings By Latest Decision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "review_date",
+          "staff_file",
+          "grants_file",
+          "grants_reviewed",
+          "imported_at_utc",
+          "findings",
+          "undecided",
+          "decided",
+          "findings_by_reason",
+          "findings_by_reason_code",
+          "findings_by_latest_decision"
+        ],
+        "title": "RunDetail"
+      },
+      "Summary": {
+        "properties": {
+          "runs": {
+            "type": "integer",
+            "title": "Runs"
+          },
+          "grants_reviewed": {
+            "type": "integer",
+            "title": "Grants Reviewed"
+          },
+          "findings": {
+            "type": "integer",
+            "title": "Findings"
+          },
+          "undecided": {
+            "type": "integer",
+            "title": "Undecided"
+          },
+          "decided": {
+            "type": "integer",
+            "title": "Decided"
+          },
+          "decisions_recorded": {
+            "type": "integer",
+            "title": "Decisions Recorded"
+          },
+          "findings_by_reason": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Findings By Reason",
+            "description": "Keyed by description. A finding can have several reasons, so these can sum to more than `findings`. Prefer findings_by_reason_code."
+          },
+          "findings_by_reason_code": {
+            "$ref": "#/components/schemas/ReasonCounts"
+          },
+          "findings_by_latest_decision": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Findings By Latest Decision"
+          },
+          "latest_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Run"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "runs",
+          "grants_reviewed",
+          "findings",
+          "undecided",
+          "decided",
+          "decisions_recorded",
+          "findings_by_reason",
+          "findings_by_reason_code",
+          "findings_by_latest_decision",
+          "latest_run"
+        ],
+        "title": "Summary"
+      }
+    }
+  }
+}

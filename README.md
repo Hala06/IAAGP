@@ -22,12 +22,16 @@ python -m iaagp_api               # API on http://127.0.0.1:8000, docs at /docs
 
 ## Current rules
 
-| Finding | Trigger |
-|---|---|
-| Unknown owner | Grant's `id` isn't in the staff file |
-| Owner not confirmed active | Staff `status` is not `active` |
-| Admin outside approved IT role | `access=admin` and owner `role` isn't `IT` |
-| Expired grant | `expires` date is before the review date |
+| Finding | Code | Trigger |
+|---|---|---|
+| Unknown owner | `unknown_owner` | Grant's `id` isn't in the staff file |
+| Owner not confirmed active | `owner_not_active` | Staff `status` is not `active` |
+| Admin outside approved IT role | `admin_outside_it` | `access=admin` and owner `role` isn't `IT` |
+| Expired grant | `expired_grant` | `expires` date is before the review date |
+
+The **code** is a stable identifier for programs (defined in `review.REASONS`).
+The CLI, the JSON report and the database keep using the descriptions, so their
+output and stored data are unchanged. The API returns both.
 
 ## Run
 
@@ -53,10 +57,11 @@ written to stdout, so a partial report can't be mistaken for a complete one.
 | Input | Result |
 |---|---|
 | Missing required column | Input error, naming the file and the column |
+| Record with fewer columns than the header (a required field is **missing**) | Input error, naming the file, record and each missing field |
 | Blank `id` (staff or grant) | Input error |
 | Duplicate staff `id` after trimming | Input error |
 | `expires` not `YYYY-MM-DD` or not a real date | Input error, naming the file, record, field and expected format |
-| Blank `expires` | Allowed (no expiry) |
+| Blank `expires`, written as an empty value (`E001,admin,`) | Allowed (no expiry) |
 | Grant `id` not found in staff | Valid. Reported as an **Unknown owner** finding |
 
 Normalisation is used only for comparisons:
@@ -65,6 +70,13 @@ Normalisation is used only for comparisons:
 - `status`, `role` and `access` are compared case-insensitively.
 - IDs stay **case-sensitive**: `E001` and `e001` are different people.
 - The report shows the **original** values, spaces and case included, as evidence.
+
+**Missing and empty are different.** `E001,admin,` has an empty `expires`, which
+is allowed. `E001,admin` has no `expires` field at all: the record is
+structurally incomplete, so it is rejected. A trailing comma fixes it. The same
+rule applies to staff records, to `review.py`, to `reviewer.py import` and to
+API imports. Databases imported before this check still display such rows,
+with the missing fields shown as `null` in the evidence.
 
 **Positions are CSV record numbers, not physical line numbers.** The header is
 record 1. Blank lines are skipped, and a quoted field that spans several lines
@@ -96,7 +108,9 @@ with `list` and `show` rather than reusing a number from an example.
 **`--db PATH` goes before the subcommand**, for example
 `python reviewer.py --db demo.db list`. Only `import` creates a database. `list`,
 `show` and `decide` refuse a path that doesn't exist (exit 1) and create no file,
-so a mistyped path can't look like an empty review.
+so a mistyped path can't look like an empty review. A path to a file that
+isn't an IAAGP database (for example a CSV file, or another program's SQLite
+file) is reported in one `Error:` line with exit 1, and the file isn't changed.
 
 - **Import** reads and validates both CSV files before opening the database. A
   run stores its review date, source file names, each finding and the original
@@ -148,6 +162,12 @@ Interactive documentation is at `http://127.0.0.1:8000/docs` (the OpenAPI schema
 is at `/openapi.json`). The server binds to `127.0.0.1` only, so it isn't
 reachable from other machines.
 
+**Frontend developers: see [`docs/API.md`](docs/API.md)** for the response
+models, filters, pagination, decision options, error codes and how to generate
+TypeScript types from the committed [`docs/openapi.json`](docs/openapi.json).
+After changing the API, run `python -m iaagp_api.openapi` to refresh that file;
+a test fails if it is out of date.
+
 ### Database
 
 The API uses its own demonstration database, **`iaagp-demo.db`** in the
@@ -178,14 +198,14 @@ decisions can't change that file. As with the command line:
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/health` | Status, database file name and whether it exists |
-| GET | `/api/meta` | Allowed decisions, finding statuses, reviewer-identity and data notices |
+| GET | `/api/meta` | Allowed decisions, finding statuses, reason codes and descriptions, page size limit, reviewer-identity and data notices |
 | GET | `/api/summary` | Dashboard totals: runs, grants reviewed, findings, decided/undecided, decisions recorded, findings by reason and by latest decision, latest run |
 | GET | `/api/runs` | Review runs, newest first, with finding counts |
 | GET | `/api/runs/{run_id}` | One run with counts by reason and by latest decision |
 | POST | `/api/runs` | Import uploaded CSVs as a new run (multipart: `staff_file`, `grants_file`, optional `as_of`) |
 | GET | `/api/datasets` | Built-in fictional datasets: `sample`, `messy`, `invalid` |
 | POST | `/api/datasets/{name}/import` | Import a built-in dataset (JSON body, optional `{"as_of": "YYYY-MM-DD"}`) |
-| GET | `/api/findings` | Findings in ID order. Filters: `run_id`, `status` (`undecided` or `decided`), `decision` (latest decision). Paging: `limit` (1-500, default 100), `offset` |
+| GET | `/api/findings` | Findings in ID order. Filters: `run_id`, `status` (`undecided` or `decided`), `decision` (latest decision), `reason` (reason code). Paging: `limit` (1-500, default 100), `offset` |
 | GET | `/api/findings/{finding_id}` | Finding with its original evidence and decision history |
 | GET | `/api/findings/{finding_id}/decisions` | Decision history, oldest first |
 | POST | `/api/findings/{finding_id}/decisions` | Append a decision (JSON: `account`, `decision`, `reviewer`, `rationale`) |
@@ -199,6 +219,9 @@ Notes on the data returned:
 - **Uploaded files are labelled `upload:<file name>`** in the run, for example
   `upload:staff.csv`. Datasets keep their repository path, such as
   `data/staff.csv`, as the command line stores them.
+- **Findings carry `reason_codes`** beside the `reasons` descriptions, in the
+  same order. The dashboard and run detail include `findings_by_reason_code`,
+  with all four codes always present.
 - **Finding counts by reason can add up to more than the number of findings**,
   because one grant can break several rules.
 - **`decision` filters and dashboard counts use each finding's latest decision.**
@@ -240,6 +263,8 @@ Every error has the same shape. `problems` lists each input problem, or is empty
 | 422 | `invalid_as_of` | `as_of` isn't a real `YYYY-MM-DD` date |
 | 422 | `invalid_decision` | Decision value, account, reviewer or rationale rejected by `record_decision` |
 | 422 | `invalid_request` | Missing, unexpected or wrongly typed fields and parameters |
+| 500 | `database_error` | The database file can't be used, for example it isn't SQLite |
+| 500 | `internal_error` | Unexpected failure. Details stay in the server log |
 | 503 | `database_read_only` | The database file is read-only. Nothing saved |
 
 ## Architecture
@@ -250,6 +275,7 @@ reviewer.py          SQLite storage, transactions, triggers, decision checks + C
 iaagp_api/queries.py read-only counts and filters for runs, findings and the dashboard
 iaagp_api/schemas.py request and response models (shown in /docs)
 iaagp_api/main.py    FastAPI routes, error mapping, database configuration
+iaagp_api/openapi.py exports docs/openapi.json for the frontend
 ```
 
 - **The API adds no policy of its own.** Imports call `review.review()` and
@@ -269,13 +295,13 @@ iaagp_api/main.py    FastAPI routes, error mapping, database configuration
   labels.
 - **No integration with identity providers or real systems.** Data comes from
   fictional CSV files.
-- **Finding reasons are free-text labels** (for example "Expired grant"), not
-  stable codes, so a client filters on the exact text.
 - **Timestamps have one-second resolution.** Decision order comes from the
   insertion sequence.
 - **SQLite suits one local user.** Concurrent writers wait on SQLite's lock and
   are not load-tested.
-- **Not fixed in this phase:**
-  - A grant row with missing trailing fields is still accepted as valid input.
-  - A `--db` path that isn't a SQLite file gives a traceback on the command
-    line. The API returns a 500 `database_error`.
+- **Records with more columns than the header are still accepted.** The extra
+  values are kept in the stored evidence under a `null` key. Only records with
+  missing fields are rejected.
+- **`import` into an existing SQLite file from another program** adds IAAGP's
+  tables to it, as before. Only `list` and `show` refuse such files.
+- **No severity levels.** Reason codes identify findings but don't rank them.
