@@ -653,3 +653,86 @@ def test_schema_documents_reason_codes_and_every_error_code(client):
     used |= {"not_found", "http_error"}  # chosen by status in the HTTP error handler
     assert used <= documented, used - documented
     assert "HTTPValidationError" not in schemas  # 422s use the shared error shape
+
+
+# --- long account identifiers (pre-integration fix) -----------------------------------
+
+LONG_IDS = ["L" * 65, "X-" + "9" * 4998]  # just over the old 64 cap, and far over it
+
+
+@pytest.mark.parametrize("account", LONG_IDS, ids=["65 chars", "5000 chars"])
+def test_long_imported_account_can_be_reviewed_through_the_api(client, db, account):
+    grants = f"id,access,expires\n {account} ,read,\n".encode()
+    assert upload(client, grants=grants).status_code == 201
+    [f] = client.get("/api/findings").json()["items"]
+    assert f["account"] == account  # trimmed for display, never shortened
+    r = client.post(f"/api/findings/{f['id']}/decisions", json=GOOD | {"account": account})
+    assert r.status_code == 201, r.text
+    assert r.json()["account"] == account
+    detail = client.get(f"/api/findings/{f['id']}").json()
+    assert detail["evidence"]["grant"]["id"] == f" {account} "  # original value, unchanged
+    assert [d["decision"] for d in detail["decisions"]] == ["Escalate"]
+
+
+def test_long_account_must_still_match_exactly(client, db):
+    account = LONG_IDS[1]
+    assert upload(client, grants=f"id,access,expires\n{account},read,\n".encode()).status_code == 201
+    before = file_state(db)
+    for wrong in (account[:-1], account + "0", account[:64], account.lower(), "Z" * 200_000):
+        body = error(client.post("/api/findings/1/decisions", json=GOOD | {"account": wrong}),
+                     409, "account_mismatch")
+        assert body["message"].startswith("Account mismatch: finding 1 is for account")
+    assert file_state(db) == before
+    assert client.get("/api/findings/1/decisions").json()["decisions"] == []
+
+
+def test_cli_and_api_agree_on_long_accounts(client, db, tmp_path):
+    account = LONG_IDS[0]
+    grants = tmp_path / "grants.csv"
+    grants.write_text(f"id,access,expires\n{account},admin,\n")
+    assert cli(db, "import", "data/staff.csv", grants, "--as-of", ASOF).returncode == 0
+    r = cli(db, "decide", 1, "--account", account, "--decision", "Escalate",
+            "--reviewer", "Reviewer (demo)", "--rationale", "Fictional: long ID via CLI.")
+    assert r.returncode == 0, r.stderr
+    assert client.post("/api/findings/1/decisions", json=GOOD | {
+        "account": account, "decision": "Recommend revocation"}).status_code == 201
+    assert f'"id": "{account}"' in cli(db, "show", 1).stdout
+    history = client.get("/api/findings/1/decisions").json()
+    assert history["account"] == account
+    assert [d["decision"] for d in history["decisions"]] == ["Escalate", "Recommend revocation"]
+
+
+def test_decision_schema_has_no_account_length_cap(client):
+    account = client.get("/openapi.json").json()["components"]["schemas"]["DecisionIn"]["properties"]["account"]
+    assert "maxLength" not in account
+
+
+# --- documentation matches the contract ------------------------------------------
+
+def documented_models():
+    text = (ROOT / "docs/API.md").read_text(encoding="utf-8")
+    section = text[text.index("## 4. Response models"):text.index("## 5.")]
+    rows = re.findall(r"^\| `(\w+)`(?: \(list item\))? \| (.+?) \| .*\|$", section, re.M)
+    return {model: re.findall(r"`(\w+)`", fields) for model, fields in rows}
+
+
+def test_docs_list_every_response_field(client):
+    schemas = client.get("/openapi.json").json()["components"]["schemas"]
+    documented = documented_models()
+    for model, fields in documented.items():
+        assert fields == list(schemas[model]["properties"]), model
+    # Request bodies, the error envelope (section 9) and small nested types
+    # (described in the Notes column) are documented elsewhere.
+    elsewhere = {"DecisionIn", "DatasetImportIn", "Body_import_upload", "ErrorResponse",
+                 "ErrorDetail", "Evidence", "Reason", "ReasonCounts"}
+    assert set(documented) == set(schemas) - elsewhere
+
+
+def test_finding_detail_has_no_decision_count_and_history_gives_it(client):
+    import_sample(client)
+    for _ in range(2):
+        assert client.post("/api/findings/1/decisions", json=GOOD).status_code == 201
+    detail = client.get("/api/findings/1").json()
+    assert "decision_count" not in detail
+    [listed] = [f for f in client.get("/api/findings").json()["items"] if f["id"] == 1]
+    assert listed["decision_count"] == len(detail["decisions"]) == 2

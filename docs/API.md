@@ -100,17 +100,24 @@ everyone generates the same output.
 
 ## 4. Response models
 
-| Model | Key fields |
-|---|---|
-| `Meta` | `decisions`, `finding_statuses`, `finding_reasons` (`{code, description}[]`), `max_page_size`, `reviewer_identity`, `notice` |
-| `Summary` | `runs`, `grants_reviewed`, `findings`, `undecided`, `decided`, `decisions_recorded`, `findings_by_reason_code` (`ReasonCounts`), `findings_by_latest_decision`, `latest_run` (`Run` or null), plus `findings_by_reason` keyed by description |
-| `Run` | `id`, `review_date`, `staff_file`, `grants_file`, `grants_reviewed`, `imported_at_utc`, `findings`, `undecided`, `decided` |
-| `RunDetail` | `Run` plus `findings_by_reason_code`, `findings_by_latest_decision`, `findings_by_reason` |
-| `Finding` (list item) | `id`, `run_id`, `record`, `account`, `access`, `reasons`, `reason_codes`, `latest_decision`, `decision_count` |
-| `FindingDetail` | Finding fields plus `review_date`, `staff_file`, `grants_file`, `imported_at_utc`, `evidence {grant, owner}` and `decisions` |
-| `Decision` | `sequence`, `decision`, `reviewer_self_reported`, `reviewer_verified` (always `false`), `rationale`, `decided_at_utc` |
-| `DecisionRecorded` | `finding_id`, `account`, `decision` (`Decision`), `history_length`, `notice` |
-| `ImportResult` | `run` (`RunDetail`) and `message` |
+Every field of every response model is listed below; the table is checked
+against the schema by `tests/test_api.py::test_docs_list_every_response_field`.
+
+| Model | Fields (all always present) | Notes |
+|---|---|---|
+| `Health` | `status`, `database`, `database_exists` | `database` is the file name only |
+| `Meta` | `name`, `version`, `decisions`, `finding_statuses`, `finding_reasons`, `max_page_size`, `reviewer_identity`, `notice` | `finding_reasons` is `{code, description}[]` |
+| `Summary` | `runs`, `grants_reviewed`, `findings`, `undecided`, `decided`, `decisions_recorded`, `findings_by_reason`, `findings_by_reason_code`, `findings_by_latest_decision`, `latest_run` | `findings_by_reason_code` is `ReasonCounts`; `findings_by_reason` is keyed by description; `latest_run` is a `Run` or `null` |
+| `Run` | `id`, `review_date`, `staff_file`, `grants_file`, `grants_reviewed`, `imported_at_utc`, `findings`, `undecided`, `decided` | |
+| `RunDetail` | `id`, `review_date`, `staff_file`, `grants_file`, `grants_reviewed`, `imported_at_utc`, `findings`, `undecided`, `decided`, `findings_by_reason`, `findings_by_reason_code`, `findings_by_latest_decision` | `Run` plus the three breakdowns |
+| `Dataset` | `name`, `description`, `staff_file`, `grants_file` | |
+| `ImportResult` | `run`, `message` | `run` is a `RunDetail` |
+| `FindingPage` | `total`, `limit`, `offset`, `items` | `items` is `Finding[]` |
+| `Finding` (list item) | `id`, `run_id`, `record`, `account`, `access`, `reasons`, `reason_codes`, `latest_decision`, `decision_count` | |
+| `FindingDetail` | `id`, `run_id`, `record`, `account`, `access`, `review_date`, `staff_file`, `grants_file`, `imported_at_utc`, `reasons`, `reason_codes`, `evidence`, `latest_decision`, `decisions` | **Has no `decision_count`**: use `decisions.length`. `evidence` is `{grant, owner}` |
+| `DecisionHistory` | `finding_id`, `account`, `decisions` | |
+| `Decision` | `sequence`, `decision`, `reviewer_self_reported`, `reviewer_verified`, `rationale`, `decided_at_utc` | `reviewer_verified` is always `false` |
+| `DecisionRecorded` | `finding_id`, `account`, `decision`, `history_length`, `notice` | `decision` is the new `Decision`; `history_length` counts the whole history |
 
 How to read the fields:
 
@@ -180,7 +187,7 @@ How to read the fields:
 
 | Field | Rule |
 |---|---|
-| `account` | Must equal the finding's grant account ID. It is trimmed and case-sensitive. A different account returns 409 `account_mismatch` and nothing is recorded |
+| `account` | Must equal the finding's grant account ID. It is trimmed and case-sensitive. A different account returns 409 `account_mismatch` and nothing is recorded. There is no separate length limit, so any ID that could be imported can be confirmed, and IDs are never truncated or changed |
 | `decision` | One of `Meta.decisions`, compared case-insensitively and stored in the canonical form |
 | `reviewer` | Not blank, up to 100 characters. **Self-reported**: label it that way in the UI |
 | `rationale` | Not blank, up to 2000 characters |

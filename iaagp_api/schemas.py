@@ -155,7 +155,13 @@ class DecisionHistory(BaseModel):
 class DecisionIn(BaseModel):
     """Checked by the same function the CLI uses (reviewer.record_decision)."""
     model_config = ConfigDict(extra='forbid')
-    account: str = Field(max_length=64, description="Must match the finding's grant account ID.")
+    # No length limit of its own: record_decision accepts only an exact match
+    # with the stored grant ID, so any cap here could only make findings with
+    # long (but importable) IDs impossible to review.
+    account: str = Field(description=(
+        "Must equal the finding's grant account ID after trimming (case-sensitive). "
+        'No separate length limit: any ID that could be imported can be confirmed. '
+        'The ID is never truncated or changed.'))
     decision: str = Field(max_length=64, description=(
         'One of: ' + ', '.join(DECISIONS) + '. Matched case-insensitively and stored in this form.'))
     reviewer: str = Field(max_length=100, description='Self-reported name. Not verified.')

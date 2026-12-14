@@ -914,9 +914,8 @@
         "properties": {
           "account": {
             "type": "string",
-            "maxLength": 64,
             "title": "Account",
-            "description": "Must match the finding's grant account ID."
+            "description": "Must equal the finding's grant account ID after trimming (case-sensitive). No separate length limit: any ID that could be imported can be confirmed. The ID is never truncated or changed."
           },
           "decision": {
             "type": "string",
