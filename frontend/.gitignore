@@ -1,5 +1,7 @@
 node_modules/
 dist/
+dist-demo/
+.vercel/
 test-results/
 playwright-report/
 .demo/

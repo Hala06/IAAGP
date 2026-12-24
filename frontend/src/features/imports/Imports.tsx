@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowRight, CheckCircle2, FileSpreadsheet, Layers3, UploadCloud, X } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { api, ApiError, type Schema } from '../../api/client'
 import { count, ErrorNotice, findingsLink, Loading, PageTitle, Panel } from '../../components/shared'
@@ -42,6 +42,8 @@ export function Imports() {
   const [uncertain, setUncertain] = useState(false)
   const [result, setResult] = useState<Schema['ImportResult'] | null>(null)
   const lock = useRef(false)
+  const resultHeading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => { if (result) resultHeading.current?.focus() }, [result])
   const chosen = name || datasets.data?.[0]?.name || ''
 
   async function submit() {
@@ -79,7 +81,7 @@ export function Imports() {
   }
 
   return <>
-    <PageTitle title="Import Centre" description="Create a review run from built-in synthetic data or your own synthetic CSV files." />
+    <PageTitle title="Import Centre" description="Use the built-in fictional records or upload your own synthetic staff and grant CSVs." />
     <div className="import-grid">
       <div className="stack">
         <section className="panel method-picker" aria-label="Import method">
@@ -89,7 +91,8 @@ export function Imports() {
         <form className="panel import-form" onSubmit={event => { event.preventDefault(); void submit() }}>
           {method === 'dataset' ? <>
             <h2>Choose a synthetic dataset</h2>
-            {datasets.isPending && <Loading />}
+            <p className="panel-copy">Use Sample for a first review, Messy to inspect original formatting, or Invalid to demonstrate validation.</p>
+            {datasets.isPending && <Loading label="Loading synthetic datasets" />}
             {datasets.isError && <ErrorNotice error={datasets.error} retry={() => void datasets.refetch()} />}
             <fieldset className="dataset-list" disabled={pending}><legend className="sr-only">Synthetic datasets</legend>
               {datasets.data?.map(dataset => <label key={dataset.name} className="dataset-option">
@@ -109,14 +112,14 @@ export function Imports() {
           <Button type="submit" variant="primary" disabled={pending || uncertain || (method === 'dataset' ? !chosen : !staff || !grants)}><UploadCloud size={17} />{pending ? 'Importing…' : method === 'dataset' ? 'Import dataset' : 'Import CSV files'}</Button>
         </form>
         {result && <section className="panel import-success" role="status"><CheckCircle2 size={23} /><div>
-          <h2>Review RUN-{result.run.id} created</h2><p>{result.message}</p>
+          <h2 ref={resultHeading} tabIndex={-1}>Review RUN-{result.run.id} created</h2><p>{result.message}</p>
           <div className="actions"><Button asChild><Link to={'/reviews/' + result.run.id}>Open review <ArrowRight size={16} /></Link></Button><Button asChild><Link to={findingsLink({ run_id: result.run.id })}>View findings <ArrowRight size={16} /></Link></Button></div>
         </div></section>}
       </div>
       <div className="stack"><Panel title="File requirements" aside={<FileSpreadsheet size={19} />}>
         <dl className="facts"><div><dt>Staff headers</dt><dd className="mono">id,status,role</dd></div><div><dt>Grant headers</dt><dd className="mono">id,access,expires</dd></div><div><dt>Encoding</dt><dd>UTF-8, optional BOM</dd></div><div><dt>Maximum file size</dt><dd>1,000,000 bytes per file</dd></div></dl>
         <p className="panel-copy">Use YYYY-MM-DD for expiry dates. Keep the trailing comma when a grant has no expiry.</p>
-      </Panel><Panel title="What an import saves"><p className="panel-copy">Each successful import creates a new review run. Findings retain the original flagged grant and matching owner evidence.</p><p className="panel-copy">Use synthetic records only. Files with validation errors do not create a run.</p></Panel></div>
+      </Panel><Panel title="What an import saves"><p className="panel-copy">Each successful import creates a new review run. Findings retain the original flagged grant and matching owner evidence.</p><p className="panel-copy">Validation errors are shown together so you can correct the source CSVs before trying again.</p></Panel></div>
     </div>
   </>
 }

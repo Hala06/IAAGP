@@ -16,7 +16,8 @@ async function submitDecision(page: Page, decision: string, rationale: string) {
   await page.getByLabel('Reviewer name').fill('Demo reviewer')
   await page.getByLabel('Rationale').fill(rationale)
   await page.getByRole('button', { name: 'Review decision' }).click()
-  await expect(page.getByRole('dialog')).toContainText(decision)
+  await expect(page.getByRole('dialog', { name: 'Confirm decision' })).toContainText(decision)
+  await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await page.getByRole('button', { name: 'Record decision', exact: true }).click()
 }
 
@@ -46,6 +47,7 @@ test('local synthetic review workflow and responsive views', async ({ page, requ
   await page.goto('/findings?run_id=2&reason=admin_outside_it')
   await expect(page.getByRole('row')).toHaveCount(2)
   await page.getByRole('link', { name: 'F-5', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Finding F-5' })).toBeFocused()
   await page.getByText('View raw JSON').click()
   await expect(page.locator('pre')).toContainText('"status": "  ACTIVE "')
   await expect(page.locator('pre')).toContainText('"expires": " 2026-12-10"')
@@ -97,7 +99,7 @@ test('local synthetic review workflow and responsive views', async ({ page, requ
   await page.getByLabel('Review status').selectOption('decided')
   await expect(page).toHaveURL(/status=decided/)
   await expect(page.getByRole('row')).toHaveCount(2)
-  await page.getByLabel('Latest decision').selectOption('Escalate')
+  await page.getByLabel('Current outcome').selectOption('Escalate')
   await expect(page.getByRole('heading', { name: 'No matching findings' })).toBeVisible()
   await page.getByRole('button', { name: 'Reset filters' }).click()
 
@@ -144,7 +146,7 @@ test('local synthetic review workflow and responsive views', async ({ page, requ
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('button', { name: 'Open navigation' }).click()
   await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Access Reviews' }).click()
-  await expect(page.getByRole('heading', { name: 'Access Reviews' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Access Reviews' })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(page.locator(':focus-visible')).toHaveCount(1)
 
@@ -189,7 +191,7 @@ test('record a short portfolio walkthrough', async ({ browser }, info) => {
     await expect(page.locator('.timeline > li')).toHaveCount(1)
     await page.waitForTimeout(1500)
     await page.getByRole('link', { name: 'Overview' }).click()
-    await expect(page.getByRole('heading', { name: 'Review completion' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Findings with a decision' })).toBeVisible()
     await page.waitForTimeout(2000)
   } finally {
     await context.close()

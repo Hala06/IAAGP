@@ -1,15 +1,13 @@
 import createClient from 'openapi-fetch'
 import type { components, operations, paths } from './schema'
+import { ApiError } from './error'
+import { demoApi, demoMode } from './demo'
 
 export type Schema = components['schemas']
 export type FindingsQuery = NonNullable<operations['list_findings']['parameters']['query']>
 const client = createClient<paths>()
 
-export class ApiError extends Error {
-  constructor(message: string, public status = 0, public problems: string[] = []) {
-    super(message)
-  }
-}
+export { ApiError, demoMode }
 
 async function request<T>(call: Promise<{ data?: T; error?: Schema['ErrorResponse']; response: Response }>): Promise<T> {
   try {
@@ -22,7 +20,7 @@ async function request<T>(call: Promise<{ data?: T; error?: Schema['ErrorRespons
   }
 }
 
-export const api = {
+const localApi = {
   health: () => request(client.GET('/api/health')),
   meta: () => request(client.GET('/api/meta')),
   summary: () => request(client.GET('/api/summary')),
@@ -46,3 +44,5 @@ export const api = {
     },
   })),
 }
+
+export const api: typeof localApi = demoMode ? demoApi : localApi

@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, ChevronLeft, ChevronRight, SlidersHorizontal, X } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router'
-import { api, type FindingsQuery } from '../../api/client'
+import { api, demoMode, type FindingsQuery } from '../../api/client'
 import { count, Empty, ErrorNotice, Loading, PageTitle, Status } from '../../components/shared'
 import { Button } from '../../components/ui/button'
 
@@ -28,7 +28,7 @@ export function Findings() {
   const filters = [
     { key: 'run_id', title: 'Review run', all: 'All runs', options: runs.data?.map(run => [String(run.id), 'RUN-' + run.id]) },
     { key: 'status', title: 'Review status', all: 'All statuses', options: meta.data?.finding_statuses.map(value => [value, value === 'decided' ? 'Decided' : 'Awaiting decision']) },
-    { key: 'decision', title: 'Latest decision', all: 'All decisions', options: meta.data?.decisions.map(value => [value, value]) },
+    { key: 'decision', title: 'Current outcome', all: 'All outcomes', options: meta.data?.decisions.map(value => [value, value]) },
     { key: 'reason', title: 'Finding reason', all: 'All reasons', options: meta.data?.finding_reasons.map(value => [value.code, value.description]) },
   ]
   function update(key: string, value: string) {
@@ -57,22 +57,22 @@ export function Findings() {
       })}</div>}
       {runs.isError && <ErrorNotice error={runs.error} retry={() => void runs.refetch()} />}
     </section>
-    {meta.isError ? <ErrorNotice error={meta.error} retry={() => void meta.refetch()} /> : findings.isPending ? <Loading /> :
+    {meta.isError ? <ErrorNotice error={meta.error} retry={() => void meta.refetch()} /> : findings.isPending ? <Loading label="Loading findings" /> :
       findings.isError ? <ErrorNotice error={findings.error} retry={() => void findings.refetch()} /> : page && <>
         <div className="results-label" aria-live="polite"><strong>{count(page.total)}</strong> {page.total === 1 ? 'finding' : 'findings'}</div>
         {page.items.length ? <div className="table-frame" tabIndex={0} role="region" aria-label="Scrollable findings table"><table className="findings-table" role="table">
           <caption className="sr-only">Review findings</caption>
-          <thead role="rowgroup"><tr role="row"><th role="columnheader">Finding</th><th role="columnheader">Account</th><th role="columnheader">Access</th><th role="columnheader">Reasons</th><th role="columnheader">Run</th><th role="columnheader">Status</th><th role="columnheader">Latest decision</th><th role="columnheader"><span className="sr-only">Details</span></th></tr></thead>
+          <thead role="rowgroup"><tr role="row"><th role="columnheader">Finding</th><th role="columnheader">Account</th><th role="columnheader">Access</th><th role="columnheader">Reasons</th><th role="columnheader">Run</th><th role="columnheader">Status</th><th role="columnheader">Current outcome</th><th role="columnheader"><span className="sr-only">Details</span></th></tr></thead>
           <tbody role="rowgroup">{page.items.map(finding => <tr role="row" key={finding.id}>
             <td role="cell" data-label="Finding"><Link className="mono text-link" to={'/findings/' + finding.id}>F-{finding.id}</Link></td>
             <td role="cell" data-label="Account" className="account-cell mono">{finding.account || '—'}</td><td role="cell" data-label="Access">{finding.access || '—'}</td>
             <td role="cell" data-label="Reasons"><ul className="reason-list">{finding.reasons.map((value, index) => <li key={index}>{value}</li>)}</ul></td>
             <td role="cell" data-label="Run"><Link className="text-link mono" to={'/reviews/' + finding.run_id}>RUN-{finding.run_id}</Link></td>
-            <td role="cell" data-label="Status"><Status decided={finding.latest_decision !== null} /></td><td role="cell" data-label="Latest decision">{finding.latest_decision ?? '—'}</td>
+            <td role="cell" data-label="Status"><Status decided={finding.latest_decision !== null} /></td><td role="cell" data-label="Current outcome">{finding.latest_decision ?? '—'}</td>
             <td role="cell"><Button className="icon-button" variant="ghost" asChild><Link to={'/findings/' + finding.id} aria-label={'Open finding ' + finding.id}><ArrowRight size={17} /></Link></Button></td>
           </tr>)}</tbody>
         </table></div> : <Empty title={page.total ? 'This page has no findings' : active.length ? 'No matching findings' : 'No findings available'}
-          action={page.total ? <Button onClick={() => update('offset', '')}>Back to first page</Button> : active.length ? <Button onClick={() => setParams({})}>Clear filters</Button> : <Button asChild><Link to="/imports">Go to Import Centre</Link></Button>}>
+          action={page.total ? <Button onClick={() => update('offset', '')}>Back to first page</Button> : active.length ? <Button onClick={() => setParams({})}>Clear filters</Button> : <Button asChild><Link to="/imports">{demoMode ? 'Synthetic inputs' : 'Go to Import Centre'}</Link></Button>}>
           {page.total ? 'Earlier pages still contain matches.' : active.length ? 'Change or remove a filter to widen the results.' : 'Findings appear when an imported grant matches a review rule.'}</Empty>}
         {(page.total > 0 || offset > 0) && <nav className="pagination" aria-label="Findings pages">
           <span>{page.items.length ? count(offset + 1) + '–' + count(offset + page.items.length) + ' of ' + count(page.total) : '0 results on this page'}</span>
